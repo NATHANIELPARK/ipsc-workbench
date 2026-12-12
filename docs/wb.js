@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.3.1";
+  const APP_VERSION = "0.4.0";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -31,15 +31,21 @@
   }
 
   // ---------------- 사진 엔진 (culture-assist worker) ----------------
-  let worker = null, ready = null, seq = 0; const pending = new Map();
-  function engine() {
-    if (ready) return ready;
-    worker = new Worker("worker.js");
-    worker.onmessage = (e) => { const m = e.data; if (m.type === "ready") return pending.get("init")(); if (m.type === "step") return; const p = pending.get(m.id); if (p) { pending.delete(m.id); p(m); } };
-    ready = new Promise((res) => { pending.set("init", res); worker.postMessage({ type: "init", cfg: Object.assign({ modelUrl: new URL("colony_unet.onnx", location.href).href, stateModelUrl: new URL("cellstate_backbone.onnx", location.href).href, stateHeadUrl: new URL("cellstate_head.json", location.href).href }, ENGINE) }); });
-    return ready;
+  // 사진 여러 장을 동시에 처리: 작업 공간(worker)을 여러 개 띄워 나눠 맡긴다 (휴대폰 2개, PC 최대 4개)
+  const POOL_MAX = window.POOL_N || Math.max(1, Math.min(matchMedia("(pointer: coarse)").matches ? 2 : 4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+  const pool = []; let seq = 0; const pending = new Map();
+  function spawn() {
+    return new Promise((resolve) => {
+      const w = new Worker("worker.js"); w.load = 0;
+      w.onmessage = (e) => { const m = e.data; if (m.type === "ready") return resolve(w); if (m.type === "step") return; const p = pending.get(m.id); if (p) { pending.delete(m.id); w.load--; p(m); } };
+      w.postMessage({ type: "init", cfg: Object.assign({ modelUrl: new URL("colony_unet.onnx", location.href).href, stateModelUrl: new URL("cellstate_backbone.onnx", location.href).href, stateHeadUrl: new URL("cellstate_head.json", location.href).href }, ENGINE) });
+    });
   }
-  const ask = (msg) => new Promise((res) => { const id = ++seq; pending.set(id, res); worker.postMessage(Object.assign({ id }, msg)); });
+  function engine(n = 1) { n = Math.min(POOL_MAX, Math.max(1, n)); while (pool.length < n) pool.push(spawn()); return Promise.all(pool); }
+  async function ask(msg) {
+    const ws = await engine(), w = ws.reduce((a, b) => (a.load <= b.load ? a : b));
+    return new Promise((res) => { const id = ++seq; w.load++; pending.set(id, res); w.postMessage(Object.assign({ id }, msg)); });
+  }
   const dayFromName = (n) => { const m = n.replace(/\.[^.]+$/, "").match(/(?:^|[\s_\-()\[\]])D(\d{1,2})(?=$|[\s_\-()\[\].])/i); return m ? +m[1] : null; };
   const magFromName = (n) => (/(?<![\d^x.])(10|100)x(?![\d^])/i.test(n) ? 10 : /(?<![\d^x.])(4|40)x(?![\d^])/i.test(n) ? 4 : null);
   function thumb(view, W, H, w = 240) {
@@ -53,18 +59,17 @@
     const bar4 = +$("#bar4").value || 200, bar10 = +$("#bar10").value || 100, dayIn = $("#dayIn").value.trim(), magIn = +$("#magIn").value;
     const st = { set textContent(v) { imgMsg = v; const e = $("#imgStatus"); if (e) e.textContent = v; } };
     try {
-      st.textContent = "판정 엔진을 불러오는 중… (처음 한 번)"; await engine();
-      for (let i = 0; i < imgs.length; i++) {
-        const f = imgs[i], mag = magFromName(f.name) || magIn, day = dayFromName(f.name) ?? (dayIn === "" ? null : +dayIn);
-        st.textContent = `${i + 1}/${imgs.length} ${f.name} — ${mag}X 판정 중${mag === 10 ? " (10X는 한 장에 수십 초)" : ""}`;
+      st.textContent = "판정 엔진을 불러오는 중… (처음 한 번)"; await engine(imgs.length);
+      const one = async (f) => {
+        const mag = magFromName(f.name) || magIn, day = dayFromName(f.name) ?? (dayIn === "" ? null : +dayIn);
         const rec = { id: uid(), name: f.name, mag, day, added: new Date().toISOString() };
         const pr = await ask({ type: "probe", file: f });
-        if (pr.type === "error") { rec.error = pr.message; b.images.push(rec); continue; }
+        if (pr.type === "error") { rec.error = pr.message; return rec; }
         rec.umPerPx = pr.umMeta || (pr.barPx ? (mag === 10 ? bar10 : bar4) / pr.barPx : null);
-        if (!rec.umPerPx) { rec.error = "스케일 바를 찾지 못했습니다"; b.images.push(rec); continue; }
+        if (!rec.umPerPx) { rec.error = "스케일 바를 찾지 못했습니다"; return rec; }
         rec.field = Math.round(rec.umPerPx * pr.W);
         const res = await ask({ type: mag === 10 ? "state" : "measure", file: f, umPerPx: rec.umPerPx, key: rec.id });
-        if (res.type === "error") { rec.error = res.message; b.images.push(rec); continue; }
+        if (res.type === "error") { rec.error = res.message; return rec; }
         rec.conf = res.conf; rec.n = res.n; rec.warn = !!res.warn;
         rec.colonies = (res.colonies || []).map((c) => ({ d_um: c.d_um, border: c.border }));
         if (mag === 10) {
@@ -73,8 +78,23 @@
           rec.regions = c;
         }
         rec.thumb = thumb(res.view, res.W, res.H);
-        b.images.push(rec); save(); render();
-      }
+        return rec;
+      };
+      // 끝나는 순서는 제각각이지만 목록에는 파일 순서대로 넣는다
+      const slots = new Array(imgs.length); let next = 0, done = 0, flushed = 0;
+      const has10 = imgs.some((f) => (magFromName(f.name) || magIn) === 10);
+      const show = () => { st.textContent = `${done}/${imgs.length}장 판정 완료 — 동시에 ${Math.min(POOL_MAX, imgs.length)}장씩${has10 ? " (10X는 한 장에 수십 초)" : ""}`; };
+      show();
+      const runner = async () => {
+        while (next < imgs.length) {
+          const i = next++;
+          try { slots[i] = await one(imgs[i]); } catch (e) { slots[i] = { id: uid(), name: imgs[i].name, error: e.message, added: new Date().toISOString() }; }
+          done++;
+          let moved = false; while (flushed < imgs.length && slots[flushed]) { b.images.push(slots[flushed++]); moved = true; }
+          if (moved) { save(); render(); } show();
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(POOL_MAX, imgs.length) }, runner));
       st.textContent = `${imgs.length}장 판정 완료`;
     } catch (e) { st.textContent = "오류: " + e.message; }
     busy = false; render();
