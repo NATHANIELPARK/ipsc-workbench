@@ -1,0 +1,187 @@
+// robot.js — 확정된 작업 지시 → 분주 로봇(Opentrons OT-2 / Flex) Python 프로토콜 (브라우저와 node 공용)
+// 만든 프로토콜은 Opentrons App에 올리기 전에 시뮬레이터로 확인한다(opentrons_simulate). 무균 작업대 안에서 쓰는 것을 전제로 한다.
+(function (root) {
+  "use strict";
+  const PLATES = { "6-well": "corning_6_wellplate_16.8ml_flat", "12-well": "corning_12_wellplate_6.9ml_flat", "24-well": "corning_24_wellplate_3.4ml_flat" };
+  const WELLS = { "6-well": ["A1", "A2", "A3", "B1", "B2", "B3"], "12-well": "A1 A2 A3 A4 B1 B2 B3 B4 C1 C2 C3 C4".split(" "), "24-well": "ABCD".split("").flatMap((r) => [1, 2, 3, 4, 5, 6].map((c) => r + c)) };
+  // 웰당 부피(µL): 배지는 rules.js VESSELS와 같고, DPBS·해리 시약은 배지의 절반(일반적인 값 — 실험실 SOP로 바꿀 것)
+  const VOL = { "6-well": { medium: 2000, dpbs: 1000, dissoc: 1000 }, "12-well": { medium: 1000, dpbs: 500, dissoc: 500 }, "24-well": { medium: 500, dpbs: 250, dissoc: 250 } };
+  const AREA = { "6-well": 9.6, "12-well": 3.8, "24-well": 1.9 };
+  const ROBOT = {
+    "OT-2": { api: "2.20", requirements: "", pipette: '"p1000_single_gen2", "right"', tips: "opentrons_96_filtertiprack_1000ul", slots: { tips: "1", plate: "2", newplate: "3", reagents: "4", waste: "5", tubes: "6" }, trash: "" },
+    "Flex": { api: "2.20", requirements: 'requirements = {"robotType": "Flex", "apiLevel": "2.20"}\n', pipette: '"flex_1channel_1000", "left"', tips: "opentrons_flex_96_filtertiprack_1000ul", slots: { tips: "C1", plate: "D2", newplate: "D3", reagents: "C2", waste: "B2", tubes: "B3" }, trash: '    protocol.load_trash_bin("A3")\n' },
+  };
+  const supported = (vessel) => !!PLATES[vessel];
+  const py = (s) => JSON.stringify(String(s));          // 파이썬 문자열 리터럴(JSON과 호환되는 범위)
+
+  function header(robot, title, desc) {
+    const R = ROBOT[robot];
+    return `# ${title}
+# iPSC 배양·QC 워크벤치에서 만든 프로토콜 (${new Date().toISOString().slice(0, 10)}). ${desc}
+# 무균 작업대(BSC) 안에서 쓰고, 처음 쓸 때는 물로 한 번 돌려 높이·속도를 확인하세요.
+# 부피와 흡인 높이는 일반적인 값입니다. 실험실 SOP에 맞게 확인하세요.
+from opentrons import protocol_api
+from opentrons.types import Point
+
+metadata = {"protocolName": ${py(title)}, "author": "ipsc-workbench", "description": ${py(desc)}${R.requirements ? "" : `, "apiLevel": "${R.api}"`}}
+${R.requirements}`;
+  }
+  // 웰 가장자리에서 흡인·분주(세포층을 덜 건드리게)
+  const helpers = `
+def edge(well, z, side=1, frac=0.6):
+    r = (well.diameter or 10) / 2 * frac
+    return well.bottom(z).move(Point(x=side * r))
+
+def remove_liquid(p, well, vol, waste, z=1.0):
+    """세포층을 건드리지 않게 가장자리 바닥 가까이에서 천천히 빼서 폐액 통에 버린다."""
+    left = vol
+    while left > 0:
+        v = min(left, 950)
+        p.aspirate(v, edge(well, z))
+        p.dispense(v, waste.top(-5))
+        p.blow_out(waste.top(-5))
+        left -= v
+
+def add_liquid(p, src, well, vol, z_src=1.0):
+    """벽을 타고 흐르도록 웰 가장자리 위쪽에 천천히 분주한다."""
+    left = vol
+    while left > 0:
+        v = min(left, 950)
+        p.aspirate(v, src.bottom(z_src))
+        p.dispense(v, edge(well, 6, side=-1))
+        left -= v
+`;
+  function setup(robot, extra) {
+    const R = ROBOT[robot], S = R.slots;
+    return `
+def run(protocol: protocol_api.ProtocolContext):
+${R.trash}    tips = protocol.load_labware("${R.tips}", "${S.tips}")
+    p = protocol.load_instrument(${R.pipette}, tip_racks=[tips])
+    p.flow_rate.aspirate = 100   # µL/s — 세포층 보호를 위해 기본보다 느리게
+    p.flow_rate.dispense = 150
+    reagents = protocol.load_labware("nest_12_reservoir_15ml", "${S.reagents}", label="시약 (A1~A3 배지, A5 DPBS, A7 해리 시약)")
+    waste = protocol.load_labware("nest_1_reservoir_195ml", "${S.waste}", label="폐액").wells()[0]
+${extra}`;
+  }
+  const mediumWells = (needUl) => { const n = Math.min(3, Math.max(1, Math.ceil((needUl + 2000) / 13000))); return ["A1", "A2", "A3"].slice(0, n); };
+
+  // 1) 배지 교체
+  function feed(robot, o) {
+    const v = VOL[o.vessel], wells = WELLS[o.vessel].slice(0, o.count), need = v.medium * wells.length, mw = mediumWells(need);
+    const title = `배지 교체 — ${o.batch} ${o.vessel} ${wells.length}개`;
+    return header(robot, title, `${o.title}. 웰당 헌 배지 제거 후 새 배지 ${v.medium} µL.`) + helpers + setup(robot, `    plate = protocol.load_labware("${PLATES[o.vessel]}", "${ROBOT[robot].slots.plate}", label="배양 plate")
+    medium = [reagents[w] for w in ${JSON.stringify(mw)}]   # 데운 배지를 저장조당 최대 13 mL씩 (필요 ${(need / 1000).toFixed(1)} mL + 여유)
+    wells = ${JSON.stringify(wells)}
+    protocol.comment("헌 배지 제거: 웰마다 새 팁")
+    for w in wells:
+        p.pick_up_tip()
+        remove_liquid(p, plate[w], ${v.medium + 200}, waste)
+        p.drop_tip()
+    protocol.comment("새 배지 분주: 한 팁으로 웰 벽을 타고")
+    p.pick_up_tip()
+    per = ${Math.ceil(wells.length / mw.length)}
+    for i, w in enumerate(wells):
+        add_liquid(p, medium[min(i // per, len(medium) - 1)], plate[w], ${v.medium})
+    p.drop_tip()
+    protocol.comment("끝: plate를 인큐베이터로")
+`);
+  }
+
+  // 2) 계대 1부: 수확 (배지 제거 → DPBS 세척 → 해리 시약 → [인큐베이터] → 배지로 중화·수거)
+  function harvest(robot, o) {
+    const v = VOL[o.vessel], wells = WELLS[o.vessel].slice(0, o.count), stop = v.medium;
+    const title = `계대 1부 수확 — ${o.batch} ${o.vessel} ${wells.length}개`;
+    return header(robot, title, `${o.title}. 배지 제거 → DPBS ${v.dpbs} µL 세척 → 해리 시약 ${v.dissoc} µL → 인큐베이터 → 배지 ${stop} µL로 중화·수거 → 50 mL 튜브.`) + helpers + setup(robot, `    plate = protocol.load_labware("${PLATES[o.vessel]}", "${ROBOT[robot].slots.plate}", label="계대할 plate")
+    tubes = protocol.load_labware("opentrons_10_tuberack_falcon_4x50ml_6x15ml_conical", "${ROBOT[robot].slots.tubes}", label="수거 튜브 (A3: 50 mL)")
+    collect = tubes["A3"]
+    medium, dpbs, dissoc = reagents["A1"], reagents["A5"], reagents["A7"]
+    wells = ${JSON.stringify(wells)}
+    for w in wells:
+        p.pick_up_tip()
+        remove_liquid(p, plate[w], ${v.medium + 200}, waste)
+        p.drop_tip()
+    p.pick_up_tip()
+    for w in wells:
+        add_liquid(p, dpbs, plate[w], ${v.dpbs})
+    p.drop_tip()
+    for w in wells:
+        p.pick_up_tip()
+        remove_liquid(p, plate[w], ${v.dpbs + 100}, waste)
+        p.drop_tip()
+    p.pick_up_tip()
+    for w in wells:
+        add_liquid(p, dissoc, plate[w], ${v.dissoc})
+    p.drop_tip()
+    protocol.pause("plate를 37°C 인큐베이터에 넣고 실험실 SOP 시간만큼 둔 뒤, 다시 같은 자리에 놓고 재개를 누르세요.")
+    for w in wells:
+        p.pick_up_tip()
+        add_liquid(p, medium, plate[w], ${stop})
+        p.mix(5, 800, plate[w].bottom(1.5), rate=0.5)       # 바닥을 훑어 떼어 내기 — 너무 세게 하지 않음
+        left = ${stop + v.dissoc}
+        while left > 0:
+            vv = min(left, 950)
+            p.aspirate(vv, plate[w].bottom(1.0))
+            p.dispense(vv, collect.top(-20))
+            left -= vv
+        p.drop_tip()
+    protocol.comment("수거 끝: 튜브를 원심분리·재부유 후 세포 수를 세고, 그 농도로 '계대 2부 파종' 프로토콜을 실행하세요.")
+`);
+  }
+
+  // 3) 계대 2부: 파종 (세포 농도는 실행할 때 입력 — runtime parameter)
+  function seed(robot, o) {
+    const v = VOL[o.nextVessel], wells = WELLS[o.nextVessel].slice(0, o.nextCount), cellsPerWell = Math.round(o.density * AREA[o.nextVessel]);
+    const title = `계대 2부 파종 — ${o.batch} ${o.nextVessel} ${wells.length}개`;
+    return header(robot, title, `${o.title}. 웰당 ${cellsPerWell.toLocaleString("en-US")} cells (${o.density.toLocaleString("en-US")} cells/cm² × ${AREA[o.nextVessel]} cm²), 최종 ${v.medium} µL.`) + `
+def add_parameters(parameters):
+    parameters.add_float(variable_name="cell_conc", display_name="세포 농도 (×10⁶ cells/mL)", description="재부유한 세포 현탁액 농도(계수한 값)", default=1.0, minimum=0.05, maximum=20.0, unit="x10^6/mL")
+` + helpers + setup(robot, `    plate = protocol.load_labware("${PLATES[o.nextVessel]}", "${ROBOT[robot].slots.newplate}", label="새 plate")
+    tubes = protocol.load_labware("opentrons_10_tuberack_falcon_4x50ml_6x15ml_conical", "${ROBOT[robot].slots.tubes}", label="세포 현탁액 (A1: 15 mL)")
+    cells = tubes["A1"]
+    medium = reagents["A1"]   # ${o.method === "single" ? "실험실 프로토콜의 ROCK inhibitor를 넣은 배지" : "배지"}
+    wells = ${JSON.stringify(wells)}
+    conc = protocol.params.cell_conc * 1e6
+    cell_ul = round(${cellsPerWell} / conc * 1000, 1)        # 웰당 현탁액 부피(µL)
+    med_ul = ${v.medium} - cell_ul
+    protocol.comment(f"웰당 세포 {${cellsPerWell}:,} 개 = 현탁액 {cell_ul} µL + 배지 {med_ul} µL")
+    if cell_ul < 20:
+        raise ValueError(f"현탁액 부피가 {cell_ul} µL로 너무 적어 부정확합니다. 현탁액을 희석해 농도를 낮추세요.")
+    if med_ul < 0:
+        raise ValueError(f"현탁액 부피({cell_ul} µL)가 최종 부피 ${v.medium} µL보다 큽니다. 더 진하게 재부유하세요.")
+    p.pick_up_tip()
+    for w in wells:
+        add_liquid(p, medium, plate[w], med_ul)
+    p.drop_tip()
+    for w in wells:
+        p.pick_up_tip()
+        p.mix(5, 500, cells.bottom(5), rate=0.5)               # 웰마다 현탁액을 다시 섞어 고르게
+        p.aspirate(cell_ul, cells.bottom(5))
+        p.dispense(cell_ul, plate[w].bottom(3))
+        p.drop_tip()
+    protocol.comment("끝: plate를 앞뒤·좌우로 부드럽게 흔들어 고르게 한 뒤 인큐베이터로")
+`);
+  }
+
+  // 준비물(덱 배치와 필요한 부피 — 여유 2 mL 포함)
+  function prep(robot, kind, o) {
+    const S = ROBOT[robot].slots, ml = (ul) => (ul / 1000 + 2).toFixed(1) + " mL", T = (n) => `${ROBOT[robot].tips} (필요 팁 약 ${n}개)`;
+    if (kind === "feed") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 배양 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — 데운 배지 ${ml(v.medium * n)}를 A1부터 칸당 최대 13 mL`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(n + 1)}`]; }
+    if (kind === "harvest") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 계대할 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — A1 배지 ${ml(v.medium * n)}, A5 DPBS ${ml(v.dpbs * n)}, A7 해리 시약 ${ml(v.dissoc * n)}`, `${S.tubes}: 튜브 랙 — A3에 빈 50 mL 튜브 (수거 약 ${((v.medium + v.dissoc) * n / 1000).toFixed(1)} mL)`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(3 * n + 2)}`]; }
+    const v = VOL[o.nextVessel], n = o.nextCount;
+    return [`${S.newplate}: 새 plate (${o.nextVessel} ${n}개 웰${o.method === "single" ? ", 코팅된 것" : ""})`, `${S.reagents}: 12칸 저장조 — A1 ${o.method === "single" ? "ROCK inhibitor 넣은 " : ""}배지 ${ml(v.medium * n)}`, `${S.tubes}: 튜브 랙 — A1 15 mL 튜브에 재부유한 세포 현탁액(실행할 때 농도 입력)`, `${S.waste}: 폐액 저장조`, `${S.tips}: ${T(n + 1)}`];
+  }
+  // 작업 지시 → 만들 수 있는 프로토콜 목록
+  function forOrder(batch, order, robot) {
+    const vessel = batch.vessel || "6-well", next = batch.nextVessel || vessel;
+    const base = { batch: batch.name, title: order.title, vessel, count: Math.max(1, +batch.vesselCount || 1), nextVessel: next, nextCount: Math.max(1, +batch.nextCount || +batch.vesselCount || 1), method: batch.method };
+    const out = [], miss = [];
+    if (order.kind === "배지 교체") { if (supported(vessel)) out.push({ name: "배지 교체", py: feed(robot, base), prep: prep(robot, "feed", base) }); else miss.push(vessel); }
+    if (order.kind === "계대") {
+      const dens = order.density || +batch.seeded;
+      if (supported(vessel)) out.push({ name: "계대 1부 수확", py: harvest(robot, base), prep: prep(robot, "harvest", base) }); else miss.push(vessel);
+      if (supported(next) && dens) { const o2 = Object.assign({}, base, { density: dens }); out.push({ name: "계대 2부 파종", py: seed(robot, o2), prep: prep(robot, "seed", o2) }); } else if (!supported(next)) miss.push(next);
+    }
+    return { protocols: out, unsupported: [...new Set(miss)] };
+  }
+  root.WBRobot = { forOrder, feed, harvest, seed, PLATES, VOL, ROBOTS: Object.keys(ROBOT), supported };
+})(typeof window !== "undefined" ? window : globalThis);

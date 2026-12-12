@@ -136,7 +136,7 @@
       const p = last.passage, d = last.day;
       if (p.action === "계대" || p.action === "조기 계대 검토") {
         const dens = p.next || +batch.seeded || null, nextV = batch.nextVessel || batch.vessel, [a2, v2] = VESSELS[nextV] || [area, vol], n2 = Math.max(1, +batch.nextCount || nv);
-        sug.push({ key: `passage-D${d}`, kind: "계대", due: addDays(batch.seedDate, d), title: `D${d} 계대` + (p.action === "조기 계대 검토" ? " (조기)" : ""),
+        sug.push({ key: `passage-D${d}`, kind: "계대", density: dens, due: addDays(batch.seedDate, d), title: `D${d} 계대` + (p.action === "조기 계대 검토" ? " (조기)" : ""),
           details: [
             dens ? `파종 밀도 ${fmt(dens)} cells/cm² — ${nextV} ${n2}개, 용기당 ${fmtCells(dens * a2)} cells (합계 ${fmtCells(dens * a2 * n2)})` : "파종 밀도를 배치 정보에 넣으면 세포 수를 계산합니다.",
             `배지 ${v2} mL/용기 (${batch.method === "single" ? "single cell 계대 — 실험실 프로토콜의 ROCK inhibitor 포함 배지" : "clump 계대"})`,

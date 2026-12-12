@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.2.0";
+  const APP_VERSION = "0.3.0";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -16,7 +16,8 @@
 
   // ---------------- 저장 (이 브라우저의 localStorage) ----------------
   const KEY = "wb.batches.v1";
-  let batches = [], cur = null, tab = "overview", busy = false, imgMsg = "", qMsg = "";
+  let batches = [], cur = null, tab = "overview", busy = false, imgMsg = "", qMsg = "", robot = "OT-2";
+  try { robot = localStorage.getItem("wb.robot") || "OT-2"; } catch {}
   function load() { try { batches = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { batches = []; } }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(batches)); }
@@ -171,7 +172,7 @@
   function ordersTab(b, c) {
     const od = (o, conf) => `<li class="${o.done ? "ok" : conf ? "warn" : "info"}"><div class="row" style="justify-content:space-between"><b>${esc(o.due || "날짜 미정")} · ${esc(o.kind)} · ${esc(o.title)}</b>
         <span class="noprint">${conf ? (o.done ? `<span class="small">완료 ${esc(o.doneAt)}</span>` : `<button data-done="${esc(o.key)}">완료 처리</button> <button class="link" data-cancel="${esc(o.key)}">취소</button>`) : `<button class="primary" data-confirm="${esc(o.key)}">지시서로 확정</button>`}</span></div>
-        <ul class="small" style="margin:4px 0 0 18px;padding:0">${o.details.map((d) => `<li style="border:none;background:none;padding:1px 0;margin:0">${esc(d)}</li>`).join("")}</ul></li>`;
+        <ul class="small" style="margin:4px 0 0 18px;padding:0">${o.details.map((d) => `<li style="border:none;background:none;padding:1px 0;margin:0">${esc(d)}</li>`).join("")}</ul>${conf && !o.done ? robotBox(b, o) : ""}</li>`;
     const released = b.holds.filter((h) => h.released).slice(-8).reverse();
     return `<div class="card"><h2>보류 조건</h2><p class="small muted">조건이 사라지면 자동으로 해제됩니다. 사람이 판단해 해제할 때는 이유를 남기고, 결정 기록에도 들어갑니다.</p>
       <ul class="list">${c.open.map((h) => `<li class="${h.level}"><div class="row" style="justify-content:space-between"><b>${esc(h.reason)}</b><button class="noprint" data-release="${esc(h.key)}">이유를 적고 해제</button></div><div class="small">해제 조건: ${esc(h.release)} · 시작 ${esc((h.opened || "").slice(0, 10))}</div></li>`).join("") || '<li class="ok">열린 보류 조건이 없습니다.</li>'}</ul>
@@ -182,6 +183,16 @@
       <h3>제안</h3><ul class="list">${c.pending.map((o) => od(o, false)).join("") || '<li class="info">지금 판정에서 나온 새 제안이 없습니다.</li>'}</ul>
       ${b.orders.some((o) => o.done) ? `<details class="small"><summary>완료된 지시 ${b.orders.filter((o) => o.done).length}건</summary><ul class="list">${b.orders.filter((o) => o.done).map((o) => od(o, true)).join("")}</ul></details>` : ""}</div>`;
   }
+  function robotBox(b, o) {
+    if (!window.WBRobot || !["계대", "배지 교체"].includes(o.kind)) return "";
+    const r = WBRobot.forOrder(b, o, robot);
+    if (!r.protocols.length) return `<div class="small muted noprint" style="margin-top:6px">로봇 프로토콜: ${esc(r.unsupported.join(", ") || "-")}는 아직 지원하지 않습니다 (6·12·24-well plate만).</div>`;
+    return `<div class="noprint" style="margin-top:8px;padding:8px 10px;border:1px dashed var(--line);border-radius:8px"><div class="row small"><b>로봇 프로토콜</b>
+      <select data-robot>${WBRobot.ROBOTS.map((x) => `<option ${x === robot ? "selected" : ""}>${x}</option>`).join("")}</select>
+      ${r.protocols.map((p, i) => `<button data-proto="${esc(o.key)}|${i}">${esc(p.name)} .py</button>`).join("")}</div>
+      ${r.protocols.map((p) => `<div class="small" style="margin-top:6px"><b>${esc(p.name)} 준비물</b><ul style="margin:2px 0 0 18px;padding:0">${p.prep.map((x) => `<li style="border:none;background:none;padding:0;margin:0">${esc(x)}</li>`).join("")}</ul></div>`).join("")}
+      <div class="small muted" style="margin-top:6px">Opentrons App에 올리면 시뮬레이션 후 실행합니다. 처음에는 물로 한 번 돌려 높이·속도를 확인하세요. 부피는 일반값이니 SOP에 맞게 확인하세요.${r.unsupported.length ? ` ${esc(r.unsupported.join(", "))}는 미지원.` : ""}</div></div>`;
+  }
   function printOrders(b, c) {
     const css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
     const rows = b.orders.filter((o) => !o.done);
@@ -190,7 +201,7 @@
       ${c.open.length ? `<h2>보류 조건</h2><ul class="list">${c.open.map((h) => `<li class="${h.level}">${esc(h.reason)} — 해제: ${esc(h.release)}</li>`).join("")}</ul>` : ""}
       <h2>지시</h2><table><tr><th>예정일</th><th>작업</th><th>내용</th><th>작업자</th><th>확인</th></tr>${rows.map((o) => `<tr><td>${esc(o.due || "-")}</td><td><b>${esc(o.kind)}</b><br>${esc(o.title)}</td><td class="small">${o.details.map(esc).join("<br>")}</td><td></td><td></td></tr>`).join("") || '<tr><td colspan="5">확정된 지시가 없습니다.</td></tr>'}</table>
       <p class="small muted">iPSC 배양·QC 워크벤치 v${APP_VERSION} · 연구용 보조 자료</p></main><script>print()<\/script></body></html>`;
-    const w = window.open("", "_blank"); if (w) { w.document.write(html); w.document.close(); } else download(`${b.name}_작업지시서.html`, html, "text/html");
+    const w = window.open("", "_blank"); if (w) { w.document.write(html); w.document.close(); } else download(`${slug(b)}_work-orders_${today()}.html`, html, "text/html");
   }
   function logTab(b) {
     return `<div class="card"><h2>결정 기록</h2><p class="small muted">계대, picking, 보류, 폐기 같은 판단과 그 이유를 남깁니다. 배치 리포트에 그대로 들어갑니다.</p>
@@ -222,6 +233,11 @@
     document.querySelectorAll("[data-cancel]").forEach((x) => (x.onclick = () => { b.orders = b.orders.filter((p) => p.key !== x.dataset.cancel); save(); render(); }));
     document.querySelectorAll("[data-release]").forEach((x) => (x.onclick = () => { const h = b.holds.find((p) => p.key === x.dataset.release && !p.released); if (!h) return; const why = prompt(`해제 이유를 적어 주세요:\n${h.reason}`); if (!why) return; h.released = new Date().toISOString(); h.manual = true; h.releasedReason = "수동 해제: " + why; addLog("보류 해제", `${h.reason} — ${why}`); save(); render(); }));
     if ($("#printOrders")) $("#printOrders").onclick = () => printOrders(b, c);
+    document.querySelectorAll("[data-robot]").forEach((x) => (x.onchange = () => { robot = x.value; try { localStorage.setItem("wb.robot", robot); } catch {} render(); }));
+    document.querySelectorAll("[data-proto]").forEach((x) => (x.onclick = () => {
+      const [key, i] = x.dataset.proto.split("|"), o = b.orders.find((q) => q.key === key), p = WBRobot.forOrder(b, o, robot).protocols[+i];
+      download(`${slug(b)}_${(o.due || today())}_${PROTO_NAME[p.name] || "protocol"}_${robot}.py`, p.py, "text/x-python");
+    }));
     document.querySelectorAll("[data-tab]").forEach((x) => (x.onclick = () => { tab = x.dataset.tab; render(); }));
     document.querySelectorAll("[data-f]").forEach((x) => (x.onchange = () => { b[x.dataset.f] = x.value; save(); render(); }));
     dropzone($("#imgDrop"), $("#imgFile"), addImages); dropzone($("#qDrop"), $("#qFile"), addQpcr);
@@ -230,7 +246,7 @@
     document.querySelectorAll("[data-dellog]").forEach((x) => (x.onclick = () => { b.log.splice(+x.dataset.dellog, 1); save(); render(); }));
     if ($("#addLog")) $("#addLog").onclick = () => { const t = $("#logText").value.trim(); if (!t) return; b.log.push({ date: $("#logDate").value, kind: $("#logKind").value, text: t }); b.log.sort((a, c) => a.date.localeCompare(c.date)); save(); render(); };
     if ($("#delBatch")) $("#delBatch").onclick = () => { if (!confirm(`'${b.name}' 배치를 지울까요? 되돌릴 수 없습니다.`)) return; batches = batches.filter((x) => x.id !== b.id); cur = batches[0] ? batches[0].id : null; save(); render(); };
-    $("#report").onclick = () => download(`${b.name}_report_${today()}.html`, report(b), "text/html");
+    $("#report").onclick = () => download(`${slug(b)}_batch-report_${today()}.html`, report(b), "text/html");
   }
 
   // ---------------- 배치 리포트 ----------------
@@ -243,7 +259,13 @@
     return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(b.name)} 배치 리포트</title><style>${css} main{max-width:1000px;margin:0 auto;padding:20px}</style></head><body><main>
       <h1>${esc(b.name)} — 배치 리포트</h1><p class="muted small">만든 시각 ${new Date().toLocaleString("ko-KR")} · iPSC 배양·QC 워크벤치 v${APP_VERSION} · 연구용 보조 자료이며 최종 판단은 연구자가 합니다.</p>${body}</main></body></html>`;
   }
-  function download(name, text, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+  // 파일 이름은 영문·숫자만(일부 브라우저가 한글 이름을 'download'로 바꾸는 문제를 피함). 내용에는 한글 그대로.
+  const slug = (b) => (b.name || "").normalize("NFKD").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "batch-" + b.id;
+  const PROTO_NAME = { "배지 교체": "feed", "계대 1부 수확": "passage1-harvest", "계대 2부 파종": "passage2-seed" };
+  function download(name, text, type) {           // 링크를 문서에 붙였다 떼야 일부 브라우저가 파일 이름을 지킨다
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.style.display = "none";
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
 
   // ---------------- 예시 배치 ----------------
   async function demo() {
