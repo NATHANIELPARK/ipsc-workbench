@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.1.0";
+  const APP_VERSION = "0.2.0";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -25,7 +25,7 @@
   const batch = () => batches.find((b) => b.id === cur);
   function newBatch(over = {}) {
     const b = Object.assign({ id: uid(), name: `배치 ${batches.length + 1}`, line: "", passage: "", method: "single", seeded: "", seedDate: today(), vessel: "6-well", memo: "",
-      images: [], qpcr: [], log: [], created: new Date().toISOString() }, over);
+      vesselCount: 1, nextVessel: "", nextCount: "", images: [], qpcr: [], log: [], orders: [], holds: [], created: new Date().toISOString() }, over);
     batches.unshift(b); cur = b.id; save(); return b;
   }
 
@@ -107,32 +107,44 @@
   }
 
   // ---------------- 화면 ----------------
+  // 요약 + 작업 제안 + 보류 조건 (보류는 배치 기록에 남는다)
+  function ctx(b) {
+    b.orders = b.orders || []; b.holds = b.holds || [];
+    const s = R.summarize(b), p = R.plan(b, s), open = R.syncHolds(b, p.holds, busy);
+    if (open.some((h) => h.level === "bad")) s.status = "보류";
+    const confirmed = new Set(b.orders.map((o) => o.key)), pending = p.suggestions.filter((x) => !confirmed.has(x.key));
+    return { s, p, open, pending };
+  }
   function renderList() {
-    $("#batchList").innerHTML = batches.length ? batches.map((b) => { const s = R.summarize(b);
+    $("#batchList").innerHTML = batches.length ? batches.map((b) => { const s = ctx(b).s;
       return `<button class="batch-item ${b.id === cur ? "on" : ""}" data-b="${b.id}"><b>${esc(b.name)}</b><span>${esc(b.line || "세포주 미입력")}${b.passage ? " · P" + esc(b.passage) : ""} · ${esc(s.status)}</span></button>`; }).join("")
       : '<p class="small muted">아직 배치가 없습니다.</p>';
   }
   const field = (k, label, type = "text", extra = "") => `<label>${label}<input data-f="${k}" type="${type}" value="${esc(batch()[k])}" ${extra}></label>`;
-  function overview(b, s) {
-    const lvl = s.status === "3배엽 확인" ? "ok" : /재확인/.test(s.status) ? "bad" : s.status === "계대 시점" ? "warn" : "info";
+  function overview(b, s, c) {
+    const lvl = s.status === "3배엽 확인" ? "ok" : /재확인|보류/.test(s.status) ? "bad" : s.status === "계대 시점" ? "warn" : "info";
+    const holdBox = c && c.open.length ? `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">보류 조건 ${c.open.length}건</h2><button class="link noprint" data-tab="orders">작업 지시 탭에서 보기 →</button></div><ul class="list">${c.open.map((h) => `<li class="${h.level}"><b>${esc(h.reason)}</b><div class="small">해제: ${esc(h.release)}</div></li>`).join("")}</ul></div>` : "";
+    const ordBox = c && (c.pending.length || b.orders.some((o) => !o.done)) ? `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">작업 지시</h2><button class="link noprint" data-tab="orders">작업 지시 탭에서 보기 →</button></div><ul class="list">${b.orders.filter((o) => !o.done).map((o) => `<li class="warn"><b>${esc(o.due || "날짜 미정")} · ${esc(o.title)}</b> <span class="small">(확정)</span></li>`).join("")}${c.pending.map((o) => `<li class="info">${esc(o.due || "날짜 미정")} · ${esc(o.title)} <span class="small">(제안)</span></li>`).join("")}</ul></div>` : "";
     const tl = s.timeline.map((t) => `<tr><td><b>D${t.day}</b></td>
       <td>${t.n4 ? `${R.pct(t.conf)} <span class="muted small">(${t.n4}장)</span>` : "-"}</td>
       <td>${t.size ? `<span class="badge ${LVL[t.size.level]}">${esc(t.size.verdict || "-")}</span>${t.size.median ? ` <span class="small muted">중앙값 ${R.fmt(t.size.median)} µm</span>` : ""}` : "-"}</td>
       <td>${t.state ? `<span class="badge ${LVL[t.state.level]}">${esc(t.state.verdict)}</span> <span class="small muted">${t.state.counts.n ? `good ${t.state.counts.good} · bad ${t.state.counts.bad} · 과밀 ${t.state.counts.over}` : ""}</span>` : "-"}</td>
       <td>${t.passage ? `<span class="badge ${LVL[t.passage.level]}">${esc(t.passage.action)}</span>${t.passage.next ? ` <span class="small muted">다음 ${R.fmt(t.passage.next)}/cm²</span>` : ""}` : "-"}</td></tr>`).join("");
     const lin = (b.qpcr.find((x) => x.lineage) || {}).lineage || [];
-    return `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(b.name)}</h2><span class="badge ${LVL[lvl]}">${esc(s.status)}</span></div>
+    return holdBox + `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(b.name)}</h2><span class="badge ${LVL[lvl]}">${esc(s.status)}</span></div>
       <h3>지금 할 일</h3><ul class="list">${s.todo.map((t) => `<li class="${t.level}">${esc(t.text)}</li>`).join("") || '<li class="info">할 일이 없습니다.</li>'}</ul>
       ${s.last ? `<h3>D${s.last.day} 근거</h3><ul class="list small">${[...(s.last.passage ? s.last.passage.notes : []), ...(s.last.size ? s.last.size.notes : []), ...(s.last.state ? s.last.state.notes : [])].map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul>` : ""}
-    </div>
+    </div>${ordBox}
     <div class="card"><h2>배양 타임라인</h2>${tl ? `<div class="scroll"><table><tr><th>일차</th><th>4X 면적 비율</th><th>콜로니 크기</th><th>10X 세포 상태</th><th>계대 판단</th></tr>${tl}</table></div>` : '<p class="muted small">사진을 넣으면 일차별로 쌓입니다.</p>'}</div>
     ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2><div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>경보·알림</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td><ul class="list small">${j.alarms.map((a) => `<li class="${a.level}">${esc(a.text)}</li>`).join("")}${j.notes.map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul></td></tr>`).join("")}</table></div></div>` : ""}`;
   }
+  const vsel = (k, label, same = false) => `<label>${label}<select data-f="${k}">${same ? `<option value="" ${!batch()[k] ? "selected" : ""}>지금과 같게</option>` : ""}${Object.keys(R.VESSELS).map((v) => `<option ${batch()[k] === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>`;
   function infoTab(b) {
     return `<div class="card"><h2>배치 정보</h2><div class="grid">
       ${field("name", "배치 이름")}${field("line", "세포주")}${field("passage", "계대 번호(P)")}
       <label>배양 방식<select data-f="method"><option value="single" ${b.method === "single" ? "selected" : ""}>single cell</option><option value="clump" ${b.method === "clump" ? "selected" : ""}>clump</option></select></label>
-      ${field("seeded", "파종 밀도 (cells/cm²)", "number", 'min="0" step="100"')}${field("seedDate", "파종일 (D0)", "date")}${field("vessel", "용기")}
+      ${field("seeded", "파종 밀도 (cells/cm²)", "number", 'min="0" step="100"')}${field("seedDate", "파종일 (D0)", "date")}
+      ${vsel("vessel", "지금 용기")}${field("vesselCount", "용기 수", "number", 'min="1" step="1"')}${vsel("nextVessel", "다음 계대 용기", true)}${field("nextCount", "다음 계대 용기 수", "number", 'min="1" step="1" placeholder="지금과 같게"')}
       </div><label class="small muted" style="display:block;margin-top:10px">메모<textarea data-f="memo" rows="2" style="width:100%">${esc(b.memo)}</textarea></label>
       <div class="row" style="margin-top:10px"><button id="delBatch" class="link">이 배치 지우기</button></div></div>`;
   }
@@ -156,6 +168,30 @@
         <p class="small muted">${q.error ? esc(q.error) : `기준 시료 ${esc(q.calibrator)} · 오류 ${q.counts.error} · 경고 ${q.counts.warn} · 안내 ${q.counts.info}${q.instRef ? ` · 장비 분석 기준 유전자 ${esc(q.instRef)}` : ""}`}</p>
         <ul class="list small">${(q.flags || []).map((f) => `<li class="${f.level === "error" ? "bad" : f.level}">${esc(f.text)}</li>`).join("")}</ul></div>`).join("")}`;
   }
+  function ordersTab(b, c) {
+    const od = (o, conf) => `<li class="${o.done ? "ok" : conf ? "warn" : "info"}"><div class="row" style="justify-content:space-between"><b>${esc(o.due || "날짜 미정")} · ${esc(o.kind)} · ${esc(o.title)}</b>
+        <span class="noprint">${conf ? (o.done ? `<span class="small">완료 ${esc(o.doneAt)}</span>` : `<button data-done="${esc(o.key)}">완료 처리</button> <button class="link" data-cancel="${esc(o.key)}">취소</button>`) : `<button class="primary" data-confirm="${esc(o.key)}">지시서로 확정</button>`}</span></div>
+        <ul class="small" style="margin:4px 0 0 18px;padding:0">${o.details.map((d) => `<li style="border:none;background:none;padding:1px 0;margin:0">${esc(d)}</li>`).join("")}</ul></li>`;
+    const released = b.holds.filter((h) => h.released).slice(-8).reverse();
+    return `<div class="card"><h2>보류 조건</h2><p class="small muted">조건이 사라지면 자동으로 해제됩니다. 사람이 판단해 해제할 때는 이유를 남기고, 결정 기록에도 들어갑니다.</p>
+      <ul class="list">${c.open.map((h) => `<li class="${h.level}"><div class="row" style="justify-content:space-between"><b>${esc(h.reason)}</b><button class="noprint" data-release="${esc(h.key)}">이유를 적고 해제</button></div><div class="small">해제 조건: ${esc(h.release)} · 시작 ${esc((h.opened || "").slice(0, 10))}</div></li>`).join("") || '<li class="ok">열린 보류 조건이 없습니다.</li>'}</ul>
+      ${released.length ? `<details class="small" style="margin-top:8px"><summary>해제된 보류 ${released.length}건</summary><ul class="list">${released.map((h) => `<li class="info">${esc(h.reason)} — ${esc(h.releasedReason)} (${esc(h.released.slice(0, 10))})</li>`).join("")}</ul></details>` : ""}</div>
+    <div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">작업 지시</h2><button class="noprint" id="printOrders">지시서 인쇄</button></div>
+      <p class="small muted">판정 결과에서 나온 제안을 확인하고 "지시서로 확정"하세요. 완료 처리하면 결정 기록에 남습니다. 배지 부피는 일반적인 값이니 실험실 SOP에 맞게 확인하세요.</p>
+      <h3>확정된 지시</h3><ul class="list">${b.orders.filter((o) => !o.done).map((o) => od(o, true)).join("") || '<li class="info">없음</li>'}</ul>
+      <h3>제안</h3><ul class="list">${c.pending.map((o) => od(o, false)).join("") || '<li class="info">지금 판정에서 나온 새 제안이 없습니다.</li>'}</ul>
+      ${b.orders.some((o) => o.done) ? `<details class="small"><summary>완료된 지시 ${b.orders.filter((o) => o.done).length}건</summary><ul class="list">${b.orders.filter((o) => o.done).map((o) => od(o, true)).join("")}</ul></details>` : ""}</div>`;
+  }
+  function printOrders(b, c) {
+    const css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
+    const rows = b.orders.filter((o) => !o.done);
+    const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${esc(b.name)} 작업 지시서</title><style>${css} main{max-width:820px;margin:0 auto;padding:24px} td{height:28px}</style></head><body><main>
+      <h1>${esc(b.name)} — 작업 지시서</h1><p class="small muted">${esc(b.line || "")} ${b.passage ? "P" + esc(b.passage) : ""} · 파종일 ${esc(b.seedDate || "-")} · ${new Date().toLocaleString("ko-KR")} 출력</p>
+      ${c.open.length ? `<h2>보류 조건</h2><ul class="list">${c.open.map((h) => `<li class="${h.level}">${esc(h.reason)} — 해제: ${esc(h.release)}</li>`).join("")}</ul>` : ""}
+      <h2>지시</h2><table><tr><th>예정일</th><th>작업</th><th>내용</th><th>작업자</th><th>확인</th></tr>${rows.map((o) => `<tr><td>${esc(o.due || "-")}</td><td><b>${esc(o.kind)}</b><br>${esc(o.title)}</td><td class="small">${o.details.map(esc).join("<br>")}</td><td></td><td></td></tr>`).join("") || '<tr><td colspan="5">확정된 지시가 없습니다.</td></tr>'}</table>
+      <p class="small muted">iPSC 배양·QC 워크벤치 v${APP_VERSION} · 연구용 보조 자료</p></main><script>print()<\/script></body></html>`;
+    const w = window.open("", "_blank"); if (w) { w.document.write(html); w.document.close(); } else download(`${b.name}_작업지시서.html`, html, "text/html");
+  }
   function logTab(b) {
     return `<div class="card"><h2>결정 기록</h2><p class="small muted">계대, picking, 보류, 폐기 같은 판단과 그 이유를 남깁니다. 배치 리포트에 그대로 들어갑니다.</p>
       <div class="row noprint"><input id="logDate" type="date" value="${today()}"><select id="logKind"><option>계대</option><option>배지 교체</option><option>picking</option><option>보류</option><option>재검</option><option>폐기</option><option>기타</option></select>
@@ -165,10 +201,11 @@
   function render() {
     renderList();
     const b = batch(); if (!b) { $("#main").innerHTML = '<div class="card empty">왼쪽에서 배치를 고르거나 새로 만드세요.</div>'; return; }
-    const s = R.summarize(b), T = [["overview", "요약"], ["photos", `사진 ${b.images.length}`], ["qpcr", `qPCR ${b.qpcr.length}`], ["log", `결정 기록 ${b.log.length}`], ["info", "배치 정보"]];
+    const c = ctx(b), s = c.s; save();
+    const T = [["overview", "요약"], ["photos", `사진 ${b.images.length}`], ["qpcr", `qPCR ${b.qpcr.length}`], ["orders", `작업 지시${c.open.length + c.pending.length + b.orders.filter((o) => !o.done).length ? " " + (c.open.length + c.pending.length + b.orders.filter((o) => !o.done).length) : ""}`], ["log", `결정 기록 ${b.log.length}`], ["info", "배치 정보"]];
     $("#main").innerHTML = `<div class="tabs">${T.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}<span style="flex:1"></span><button id="report" class="primary">배치 리포트</button></div>` +
-      ({ overview: () => overview(b, s), photos: () => photosTab(b), qpcr: () => qpcrTab(b), log: () => logTab(b), info: () => infoTab(b) }[tab])();
-    wire();
+      ({ overview: () => overview(b, s, c), photos: () => photosTab(b), qpcr: () => qpcrTab(b), orders: () => ordersTab(b, c), log: () => logTab(b), info: () => infoTab(b) }[tab])();
+    wire(c);
   }
   function dropzone(zone, input, fn) {
     if (!zone) return;
@@ -177,10 +214,16 @@
     ["dragleave", "drop"].forEach((t) => zone.addEventListener(t, (e) => { e.preventDefault(); zone.classList.remove("over"); }));
     zone.addEventListener("drop", (e) => fn([...e.dataTransfer.files]));
   }
-  function wire() {
+  function wire(c) {
     const b = batch();
+    const addLog = (kind, text) => { b.log.push({ date: today(), kind, text }); b.log.sort((a, x) => a.date.localeCompare(x.date)); };
+    document.querySelectorAll("[data-confirm]").forEach((x) => (x.onclick = () => { const o = c.pending.find((p) => p.key === x.dataset.confirm); if (!o) return; b.orders.push(Object.assign({ confirmed: today() }, o)); save(); render(); }));
+    document.querySelectorAll("[data-done]").forEach((x) => (x.onclick = () => { const o = b.orders.find((p) => p.key === x.dataset.done); if (!o) return; o.done = true; o.doneAt = today(); addLog(o.kind, `${o.title} 완료 — ${o.details[0] || ""}`); save(); render(); }));
+    document.querySelectorAll("[data-cancel]").forEach((x) => (x.onclick = () => { b.orders = b.orders.filter((p) => p.key !== x.dataset.cancel); save(); render(); }));
+    document.querySelectorAll("[data-release]").forEach((x) => (x.onclick = () => { const h = b.holds.find((p) => p.key === x.dataset.release && !p.released); if (!h) return; const why = prompt(`해제 이유를 적어 주세요:\n${h.reason}`); if (!why) return; h.released = new Date().toISOString(); h.manual = true; h.releasedReason = "수동 해제: " + why; addLog("보류 해제", `${h.reason} — ${why}`); save(); render(); }));
+    if ($("#printOrders")) $("#printOrders").onclick = () => printOrders(b, c);
     document.querySelectorAll("[data-tab]").forEach((x) => (x.onclick = () => { tab = x.dataset.tab; render(); }));
-    document.querySelectorAll("[data-f]").forEach((x) => (x.onchange = () => { b[x.dataset.f] = x.value; save(); renderList(); }));
+    document.querySelectorAll("[data-f]").forEach((x) => (x.onchange = () => { b[x.dataset.f] = x.value; save(); render(); }));
     dropzone($("#imgDrop"), $("#imgFile"), addImages); dropzone($("#qDrop"), $("#qFile"), addQpcr);
     document.querySelectorAll("[data-delimg]").forEach((x) => (x.onclick = () => { b.images = b.images.filter((i) => i.id !== x.dataset.delimg); save(); render(); }));
     document.querySelectorAll("[data-delq]").forEach((x) => (x.onclick = () => { b.qpcr = b.qpcr.filter((i) => i.id !== x.dataset.delq); relineage(b); save(); render(); }));
@@ -192,12 +235,11 @@
 
   // ---------------- 배치 리포트 ----------------
   function report(b) {
-    const s = R.summarize(b), css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
-    const keepTab = tab, parts = [];
-    ["overview", "info", "log"].forEach((k) => { tab = k; parts.push(({ overview: () => overview(b, s), info: () => infoTab(b), log: () => logTab(b) })[k]()); }); tab = keepTab;
+    const c = ctx(b), s = c.s, css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
+    const parts = [overview(b, s), ordersTab(b, c), infoTab(b), logTab(b)];
     const qs = qpcrTab(b).replace(/<div class="card noprint">[\s\S]*?<div class="status" id="qStatus">[\s\S]*?<\/div><\/div>/, "");
     const imgs = b.images.length ? `<div class="card"><h2>사진 판정</h2><div class="thumbs">${b.images.map((im) => `<figure>${im.thumb ? `<img src="${im.thumb}">` : ""}<div>D${im.day ?? "?"} · ${im.mag}X · ${esc(im.name)}</div><div>${im.error ? esc(im.error) : im.mag === 10 && im.regions ? `good ${im.regions.good} · bad ${im.regions.bad} · 과밀 ${im.regions.over}` : `${R.pct(im.conf)} · 콜로니 ${im.n}`}</div></figure>`).join("")}</div></div>` : "";
-    const body = (parts.join("") + imgs + qs).replace(/<div class="row noprint">[\s\S]*?<\/div>/g, "").replace(/<input[^>]*value="([^"]*)"[^>]*>/g, "<b>$1</b>").replace(/<input[^>]*>/g, "").replace(/<select[\s\S]*?<\/select>/g, `<b>${b.method === "single" ? "single cell" : "clump"}</b>`).replace(/<button[\s\S]*?<\/button>/g, "").replace(/<textarea[^>]*>([\s\S]*?)<\/textarea>/g, "$1");
+    const body = (parts.join("") + imgs + qs).replace(/<div class="row noprint">[\s\S]*?<\/div>/g, "").replace(/<input[^>]*value="([^"]*)"[^>]*>/g, "<b>$1</b>").replace(/<input[^>]*>/g, "").replace(/<select[\s\S]*?<\/select>/g, (m) => { const o = /<option[^>]*selected[^>]*>([^<]*)</.exec(m); return `<b>${o ? o[1] : "-"}</b>`; }).replace(/<button[\s\S]*?<\/button>/g, "").replace(/<textarea[^>]*>([\s\S]*?)<\/textarea>/g, "$1");
     return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(b.name)} 배치 리포트</title><style>${css} main{max-width:1000px;margin:0 auto;padding:20px}</style></head><body><main>
       <h1>${esc(b.name)} — 배치 리포트</h1><p class="muted small">만든 시각 ${new Date().toLocaleString("ko-KR")} · iPSC 배양·QC 워크벤치 v${APP_VERSION} · 연구용 보조 자료이며 최종 판단은 연구자가 합니다.</p>${body}</main></body></html>`;
   }

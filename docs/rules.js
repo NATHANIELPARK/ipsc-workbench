@@ -121,5 +121,71 @@
     return { timeline, todo, status, last };
   }
 
-  root.WBRules = { CFG, GROWTH, passage, colonySize, cellState, summarize, densityFor, fmt, pct };
+  // ---------------- 작업 지시와 보류 조건 (통합 2단계) ----------------
+  // 용기별 면적(cm², culture-assist와 같음)과 배지 부피(mL, 일반적인 값 — 실험실 SOP에 맞게 확인)
+  const VESSELS = { "6-well": [9.6, 2], "12-well": [3.8, 1], "24-well": [1.9, 0.5], "60 mm": [21.0, 4], "100 mm": [56.7, 10], "T25": [25.0, 5], "T75": [75.0, 15] };
+  const addDays = (iso, d) => { if (!iso) return null; const t = new Date(iso + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() + d); return t.toISOString().slice(0, 10); };   // 날짜만 다룸(UTC 고정: 시간대 때문에 하루 밀리지 않게)
+  const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹", fmtCells = (x) => { if (!(x >= 1e4)) return fmt(x); const k = Math.floor(Math.log10(x)); return (x / 10 ** k).toFixed(2) + "×10" + String(k).split("").map((c) => SUP[+c]).join(""); };
+  // 배치 기록 → 제안 작업(아직 지시서가 아님)과 보류 조건. key가 같으면 같은 항목으로 본다.
+  function plan(batch, s) {
+    s = s || summarize(batch);
+    const sug = [], holds = [], cyc = CFG["cycle_" + batch.method] || 7, last = s.last;
+    const [area, vol] = VESSELS[batch.vessel] || VESSELS["6-well"], nv = Math.max(1, +batch.vesselCount || 1);
+    // 1) 계대 또는 배지 교체
+    if (last && last.passage) {
+      const p = last.passage, d = last.day;
+      if (p.action === "계대" || p.action === "조기 계대 검토") {
+        const dens = p.next || +batch.seeded || null, nextV = batch.nextVessel || batch.vessel, [a2, v2] = VESSELS[nextV] || [area, vol], n2 = Math.max(1, +batch.nextCount || nv);
+        sug.push({ key: `passage-D${d}`, kind: "계대", due: addDays(batch.seedDate, d), title: `D${d} 계대` + (p.action === "조기 계대 검토" ? " (조기)" : ""),
+          details: [
+            dens ? `파종 밀도 ${fmt(dens)} cells/cm² — ${nextV} ${n2}개, 용기당 ${fmtCells(dens * a2)} cells (합계 ${fmtCells(dens * a2 * n2)})` : "파종 밀도를 배치 정보에 넣으면 세포 수를 계산합니다.",
+            `배지 ${v2} mL/용기 (${batch.method === "single" ? "single cell 계대 — 실험실 프로토콜의 ROCK inhibitor 포함 배지" : "clump 계대"})`,
+            "계대 전 4X 사진으로 면적 비율, 10X 사진으로 분화·과밀 부분 확인 후 필요하면 picking",
+            `다음 계대 예정 D${cyc} (${addDays(addDays(batch.seedDate, d), cyc) || "새 파종일 기준"})`,
+            ...p.notes.filter((n) => /제한|범위 밖|늘리기보다/.test(n)) ] });
+      } else if (/배지 교체/.test(p.action)) {
+        sug.push({ key: `feed-D${d + 1}`, kind: "배지 교체", due: addDays(batch.seedDate, d + 1), title: `D${d + 1} 배지 교체`,
+          details: [`${batch.vessel} ${nv}개 × ${vol} mL`, `계대 예정 D${cyc} (${addDays(batch.seedDate, cyc) || "-"}) — 그 전날 4X 사진 2장 이상 촬영`, ...(d + 1 <= 3 ? ["D3 이하: ROCK inhibitor 72시간 기간 — 실험실 프로토콜대로"] : [])] });
+      }
+      if (p.n < CFG.min_images) holds.push({ key: `photos-D${d}`, level: "warn", reason: `D${d} 4X 사진이 ${p.n}장뿐이라 계대 판단 보류`, release: `같은 날 4X 사진을 ${CFG.min_images}장 이상 넣으면 자동 해제` });
+    }
+    // 2) 세포 상태: 과밀·분화 → picking·조기 계대
+    if (last && last.state && last.state.level === "warn") {
+      const c = last.state.counts;
+      sug.push({ key: `pick-D${last.day}`, kind: "picking", due: addDays(batch.seedDate, last.day), title: `D${last.day} ${c.over + c.trans >= c.bad ? "과밀 — 계대·picking" : "분화 의심 부분 picking"}`,
+        details: [`10X 판정: good ${c.good} · bad ${c.bad} · 과밀 ${c.over}${c.trans ? ` · 과밀→분화 ${c.trans}` : ""}곳`, "결과 그림의 빨강·보라 칸 위치를 현미경으로 확인 후 제거", "다음 일차에 10X 다시 촬영해 확인"] });
+      holds.push({ key: `state-D${last.day}`, level: "warn", reason: `D${last.day} 10X 세포 상태 "${last.state.verdict}"`, release: "다음 일차 10X 사진에서 '양호' 또는 '대체로 양호'면 자동 해제" });
+    }
+    // 3) 콜로니 크기: 성장 지연·크기 미달 → 다음 배치 조건 검토
+    if (last && last.size && last.size.level === "warn") sug.push({ key: `size-D${last.day}`, kind: "조건 검토", due: null, title: `콜로니 ${last.size.verdict} — 다음 파종 조건 검토`,
+      details: [...last.size.notes, "하루 더 키우기보다 파종 밀도를 높이고 배양 일수를 줄이는 쪽을 먼저 검토"] });
+    // 4) qPCR
+    (batch.qpcr || []).forEach((q) => {
+      if ((q.counts || {}).error) holds.push({ key: `qerr-${q.file}`, level: "bad", reason: `qPCR 파일 오류: ${q.file}`, release: "장비에서 분석(Analyze) 후 다시 내보낸 파일을 넣고 이 파일을 빼면 자동 해제" });
+      (q.flags || []).forEach((f) => {
+        if (/기준 유전자가 .*설정돼/.test(f.text)) holds.push({ key: `qref-${q.file}`, level: "warn", reason: `${q.file}: 장비 분석 설정 오류(기준 유전자)`, release: "GAPDH 기준으로 다시 계산한 값을 확인했다면 이유를 적고 해제" });
+      });
+      const cal = (q.flags || []).filter((f) => /기준 시료의 .*불안정/.test(f.text)).map((f) => (f.text.split(" — ")[0].split(" · ")[1] || "").trim()).filter(Boolean);
+      if (cal.length) holds.push({ key: `qcal-${q.file}`, level: "warn", reason: `${q.file}: 기준 시료(iPSC)의 반복이 불안정한 유전자 ${cal.length}개 — ${cal.join(", ")}`, release: "해당 유전자 재측정(기준 시료 포함), 또는 이유를 적고 해제" });
+    });
+    const lin = (batch.qpcr || []).flatMap((q) => q.lineage || []);
+    lin.forEach((j) => {
+      const bad = j.alarms.filter((a) => a.level === "bad");
+      if (bad.length) {
+        holds.push({ key: `lin-${j.sample}`, level: "bad", reason: `${j.sample}: 다른 배엽 마커 이상 (${bad.map((a) => a.text.split(" — ")[0]).join(", ")})`, release: "같은 시료 재검 qPCR에서 이상 경보가 없으면 자동 해제" });
+        sug.push({ key: `retest-${j.sample}`, kind: "재검", due: null, title: `${j.sample} 3배엽 재검`, details: ["오염·시료 뒤바뀜 확인: 시료 라벨, RNA 추출·cDNA 순서, primer plate 배치", "같은 시료 cDNA로 해당 배엽·이상 마커 재측정(NC 포함)", "재검 판을 qPCR 탭에 넣으면 보류 조건을 다시 판정"] });
+      } else if (j.verdict === "border") sug.push({ key: `icc-${j.sample}`, kind: "재검", due: null, title: `${j.sample} 분화 경계 — ICC 확인`, details: [`해당 배엽 마커: ${j.markers.map(([t, f]) => `${t} ×${f.toFixed(1)}`).join(", ")}`, "ICC로 단백질 수준 확인"] });
+    });
+    return { suggestions: sug, holds };
+  }
+  // 저장된 보류(사람이 해제한 기록 포함)와 지금 조건을 맞춘다: 조건이 사라지면 자동 해제, 새 조건이면 열기
+  function syncHolds(batch, live, dry) {
+    if (dry) return live;                                   // 사진을 넣는 도중에는 저장하지 않음(중간 상태로 열고 닫히지 않게)
+    const now = new Date().toISOString(), H = batch.holds = batch.holds || [], liveKeys = new Set(live.map((h) => h.key));
+    live.forEach((h) => { const o = H.find((x) => x.key === h.key && !x.released); if (!o && !H.some((x) => x.key === h.key && x.released && x.manual)) H.push(Object.assign({ opened: now }, h)); else if (o) Object.assign(o, h); });
+    H.forEach((x) => { if (!x.released && !liveKeys.has(x.key)) { x.released = now; x.releasedReason = "조건 해소(자동)"; } });
+    return H.filter((x) => !x.released);
+  }
+
+  root.WBRules = { CFG, GROWTH, VESSELS, passage, colonySize, cellState, summarize, plan, syncHolds, densityFor, fmt, pct, addDays };
 })(typeof window !== "undefined" ? window : globalThis);
