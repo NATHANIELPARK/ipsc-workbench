@@ -17,7 +17,7 @@
   function header(robot, title, desc) {
     const R = ROBOT[robot];
     return `# ${title}
-# iPSC 배양·QC 워크벤치에서 만든 프로토콜 (${new Date().toISOString().slice(0, 10)}). ${desc}
+# iPSC 배양·QC 워크벤치에서 만든 프로토콜 (${(() => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); })()}). ${desc}
 # 무균 작업대(BSC) 안에서 쓰고, 처음 쓸 때는 물로 한 번 돌려 높이·속도를 확인하세요.
 # 부피와 흡인 높이는 일반적인 값입니다. 실험실 SOP에 맞게 확인하세요.
 from opentrons import protocol_api
