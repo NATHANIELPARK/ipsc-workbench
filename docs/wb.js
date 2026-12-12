@@ -1,0 +1,229 @@
+// wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
+(function () {
+  "use strict";
+  const APP_VERSION = "0.1.0";
+  const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
+  const ENGINE = window.LOCAL_ORT
+    ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
+    : { ortUrl: ORT + "ort.wasm.min.js", wasmPaths: ORT };
+  Object.assign(ENGINE, { pakoUrl: "https://cdn.jsdelivr.net/npm/pako@1.0.11/dist/pako_inflate.min.js", utifUrl: "https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.js" });
+  const R = window.WBRules, Q = window.QEngine, $ = (s) => document.querySelector(s);
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const today = () => new Date().toISOString().slice(0, 10);
+  const uid = () => Math.random().toString(36).slice(2, 10);
+  const LVL = { ok: "b-ok", warn: "b-warn", bad: "b-bad", info: "b-info" };
+  $("#ver").textContent = "v" + APP_VERSION;
+
+  // ---------------- 저장 (이 브라우저의 localStorage) ----------------
+  const KEY = "wb.batches.v1";
+  let batches = [], cur = null, tab = "overview", busy = false, imgMsg = "", qMsg = "";
+  function load() { try { batches = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { batches = []; } }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(batches)); }
+    catch (e) { alert("브라우저 저장 공간이 부족합니다. '기록 내보내기'로 파일을 받아 두고 오래된 배치를 지우세요."); }
+  }
+  const batch = () => batches.find((b) => b.id === cur);
+  function newBatch(over = {}) {
+    const b = Object.assign({ id: uid(), name: `배치 ${batches.length + 1}`, line: "", passage: "", method: "single", seeded: "", seedDate: today(), vessel: "6-well", memo: "",
+      images: [], qpcr: [], log: [], created: new Date().toISOString() }, over);
+    batches.unshift(b); cur = b.id; save(); return b;
+  }
+
+  // ---------------- 사진 엔진 (culture-assist worker) ----------------
+  let worker = null, ready = null, seq = 0; const pending = new Map();
+  function engine() {
+    if (ready) return ready;
+    worker = new Worker("worker.js");
+    worker.onmessage = (e) => { const m = e.data; if (m.type === "ready") return pending.get("init")(); if (m.type === "step") return; const p = pending.get(m.id); if (p) { pending.delete(m.id); p(m); } };
+    ready = new Promise((res) => { pending.set("init", res); worker.postMessage({ type: "init", cfg: Object.assign({ modelUrl: new URL("colony_unet.onnx", location.href).href, stateModelUrl: new URL("cellstate_backbone.onnx", location.href).href, stateHeadUrl: new URL("cellstate_head.json", location.href).href }, ENGINE) }); });
+    return ready;
+  }
+  const ask = (msg) => new Promise((res) => { const id = ++seq; pending.set(id, res); worker.postMessage(Object.assign({ id }, msg)); });
+  const dayFromName = (n) => { const m = n.replace(/\.[^.]+$/, "").match(/(?:^|[\s_\-()\[\]])D(\d{1,2})(?=$|[\s_\-()\[\].])/i); return m ? +m[1] : null; };
+  const magFromName = (n) => (/(?<![\d^x.])(10|100)x(?![\d^])/i.test(n) ? 10 : /(?<![\d^x.])(4|40)x(?![\d^])/i.test(n) ? 4 : null);
+  function thumb(view, W, H, w = 240) {
+    const c = document.createElement("canvas"); c.width = W; c.height = H; c.getContext("2d").putImageData(new ImageData(view, W, H), 0, 0);
+    const t = document.createElement("canvas"), h = Math.round(H * w / W); t.width = w; t.height = h; t.getContext("2d").drawImage(c, 0, 0, w, h);
+    return t.toDataURL("image/jpeg", 0.72);
+  }
+  async function addImages(files) {
+    const b = batch(); if (!b || busy) return; busy = true;
+    const imgs = [...files].filter((f) => /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(f.name));
+    const bar4 = +$("#bar4").value || 200, bar10 = +$("#bar10").value || 100, dayIn = $("#dayIn").value.trim(), magIn = +$("#magIn").value;
+    const st = { set textContent(v) { imgMsg = v; const e = $("#imgStatus"); if (e) e.textContent = v; } };
+    try {
+      st.textContent = "판정 엔진을 불러오는 중… (처음 한 번)"; await engine();
+      for (let i = 0; i < imgs.length; i++) {
+        const f = imgs[i], mag = magFromName(f.name) || magIn, day = dayFromName(f.name) ?? (dayIn === "" ? null : +dayIn);
+        st.textContent = `${i + 1}/${imgs.length} ${f.name} — ${mag}X 판정 중${mag === 10 ? " (10X는 한 장에 수십 초)" : ""}`;
+        const rec = { id: uid(), name: f.name, mag, day, added: new Date().toISOString() };
+        const pr = await ask({ type: "probe", file: f });
+        if (pr.type === "error") { rec.error = pr.message; b.images.push(rec); continue; }
+        rec.umPerPx = pr.umMeta || (pr.barPx ? (mag === 10 ? bar10 : bar4) / pr.barPx : null);
+        if (!rec.umPerPx) { rec.error = "스케일 바를 찾지 못했습니다"; b.images.push(rec); continue; }
+        rec.field = Math.round(rec.umPerPx * pr.W);
+        const res = await ask({ type: mag === 10 ? "state" : "measure", file: f, umPerPx: rec.umPerPx, key: rec.id });
+        if (res.type === "error") { rec.error = res.message; b.images.push(rec); continue; }
+        rec.conf = res.conf; rec.n = res.n; rec.warn = !!res.warn;
+        rec.colonies = (res.colonies || []).map((c) => ({ d_um: c.d_um, border: c.border }));
+        if (mag === 10) {
+          const c = { good: 0, bad: 0, over: 0, trans: 0, n: 0 };
+          (res.regions || []).forEach((g) => { if (g.edge) return; c.n++; c[g.verdict]++; if (g.transition) c.trans++; });
+          rec.regions = c;
+        }
+        rec.thumb = thumb(res.view, res.W, res.H);
+        b.images.push(rec); save(); render();
+      }
+      st.textContent = `${imgs.length}장 판정 완료`;
+    } catch (e) { st.textContent = "오류: " + e.message; }
+    busy = false; render();
+  }
+
+  // ---------------- qPCR (qpcr-assist 엔진) ----------------
+  async function addQpcr(files) {
+    const b = batch(); if (!b) return; const st = { set textContent(v) { qMsg = v; const e = $("#qStatus"); if (e) e.textContent = v; } };
+    for (const f of files) {
+      try {
+        st.textContent = `${f.name} 읽는 중…`;
+        const buf = await f.arrayBuffer();
+        let wb = XLSX.read(buf, { type: "array", sheets: "Results" }); if (!wb.Sheets.Results) wb = XLSX.read(buf, { type: "array", sheets: 0 });
+        const sh = wb.Sheets.Results ? "Results" : wb.SheetNames.find((n) => wb.Sheets[n]);
+        addPlate(b, Q.parseRows(XLSX.utils.sheet_to_json(wb.Sheets[sh], { header: 1, raw: true, defval: null }), f.name));
+      } catch (e) { b.qpcr.push({ id: uid(), file: f.name, error: e.message, counts: { error: 1 } }); }
+    }
+    st.textContent = ""; relineage(b); save(); render();
+  }
+  function addPlate(b, plate) {
+    const r = Q.analyzePlate(plate), counts = { error: 0, warn: 0, info: 0 };
+    r.flags.forEach((f) => counts[f.level]++);
+    b.qpcr.push({ id: uid(), file: plate.file, added: new Date().toISOString(), calibrator: r.calibrator, instRef: r.instRef, counts,
+      flags: r.flags.filter((f) => f.level !== "info").slice(0, 30).map((f) => ({ level: f.level, text: `${f.sample !== "-" ? f.sample + " · " : ""}${f.target !== "-" ? f.target + " — " : ""}${f.text}` })),
+      fold: r.fold.filter((x) => Number.isFinite(x.fold)).map((x) => ({ sample: x.sample, target: x.target, fold: +x.fold.toPrecision(5), foldSD: Number.isFinite(x.foldSD) ? +x.foldSD.toPrecision(4) : null })) });
+  }
+  function relineage(b) {                                    // 배치 안 qPCR 판을 모두 합쳐 3배엽 판정 (판마다 자기 기준 시료)
+    const ok = b.qpcr.filter((x) => x.fold);
+    const J = ok.length ? Q.judgeLineage(Q.merge(ok)) : [];
+    b.qpcr.forEach((x) => delete x.lineage); if (ok[0]) ok[0].lineage = J;
+  }
+
+  // ---------------- 화면 ----------------
+  function renderList() {
+    $("#batchList").innerHTML = batches.length ? batches.map((b) => { const s = R.summarize(b);
+      return `<button class="batch-item ${b.id === cur ? "on" : ""}" data-b="${b.id}"><b>${esc(b.name)}</b><span>${esc(b.line || "세포주 미입력")}${b.passage ? " · P" + esc(b.passage) : ""} · ${esc(s.status)}</span></button>`; }).join("")
+      : '<p class="small muted">아직 배치가 없습니다.</p>';
+  }
+  const field = (k, label, type = "text", extra = "") => `<label>${label}<input data-f="${k}" type="${type}" value="${esc(batch()[k])}" ${extra}></label>`;
+  function overview(b, s) {
+    const lvl = s.status === "3배엽 확인" ? "ok" : /재확인/.test(s.status) ? "bad" : s.status === "계대 시점" ? "warn" : "info";
+    const tl = s.timeline.map((t) => `<tr><td><b>D${t.day}</b></td>
+      <td>${t.n4 ? `${R.pct(t.conf)} <span class="muted small">(${t.n4}장)</span>` : "-"}</td>
+      <td>${t.size ? `<span class="badge ${LVL[t.size.level]}">${esc(t.size.verdict || "-")}</span>${t.size.median ? ` <span class="small muted">중앙값 ${R.fmt(t.size.median)} µm</span>` : ""}` : "-"}</td>
+      <td>${t.state ? `<span class="badge ${LVL[t.state.level]}">${esc(t.state.verdict)}</span> <span class="small muted">${t.state.counts.n ? `good ${t.state.counts.good} · bad ${t.state.counts.bad} · 과밀 ${t.state.counts.over}` : ""}</span>` : "-"}</td>
+      <td>${t.passage ? `<span class="badge ${LVL[t.passage.level]}">${esc(t.passage.action)}</span>${t.passage.next ? ` <span class="small muted">다음 ${R.fmt(t.passage.next)}/cm²</span>` : ""}` : "-"}</td></tr>`).join("");
+    const lin = (b.qpcr.find((x) => x.lineage) || {}).lineage || [];
+    return `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(b.name)}</h2><span class="badge ${LVL[lvl]}">${esc(s.status)}</span></div>
+      <h3>지금 할 일</h3><ul class="list">${s.todo.map((t) => `<li class="${t.level}">${esc(t.text)}</li>`).join("") || '<li class="info">할 일이 없습니다.</li>'}</ul>
+      ${s.last ? `<h3>D${s.last.day} 근거</h3><ul class="list small">${[...(s.last.passage ? s.last.passage.notes : []), ...(s.last.size ? s.last.size.notes : []), ...(s.last.state ? s.last.state.notes : [])].map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul>` : ""}
+    </div>
+    <div class="card"><h2>배양 타임라인</h2>${tl ? `<div class="scroll"><table><tr><th>일차</th><th>4X 면적 비율</th><th>콜로니 크기</th><th>10X 세포 상태</th><th>계대 판단</th></tr>${tl}</table></div>` : '<p class="muted small">사진을 넣으면 일차별로 쌓입니다.</p>'}</div>
+    ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2><div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>경보·알림</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td><ul class="list small">${j.alarms.map((a) => `<li class="${a.level}">${esc(a.text)}</li>`).join("")}${j.notes.map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul></td></tr>`).join("")}</table></div></div>` : ""}`;
+  }
+  function infoTab(b) {
+    return `<div class="card"><h2>배치 정보</h2><div class="grid">
+      ${field("name", "배치 이름")}${field("line", "세포주")}${field("passage", "계대 번호(P)")}
+      <label>배양 방식<select data-f="method"><option value="single" ${b.method === "single" ? "selected" : ""}>single cell</option><option value="clump" ${b.method === "clump" ? "selected" : ""}>clump</option></select></label>
+      ${field("seeded", "파종 밀도 (cells/cm²)", "number", 'min="0" step="100"')}${field("seedDate", "파종일 (D0)", "date")}${field("vessel", "용기")}
+      </div><label class="small muted" style="display:block;margin-top:10px">메모<textarea data-f="memo" rows="2" style="width:100%">${esc(b.memo)}</textarea></label>
+      <div class="row" style="margin-top:10px"><button id="delBatch" class="link">이 배치 지우기</button></div></div>`;
+  }
+  function photosTab(b) {
+    const byDay = {}; b.images.forEach((im) => (byDay[im.day ?? "?"] = byDay[im.day ?? "?"] || []).push(im));
+    return `<div class="card noprint"><h2>사진 넣기</h2>
+      <label class="drop" id="imgDrop"><input type="file" id="imgFile" accept="image/*,.tif,.tiff" multiple hidden>사진을 끌어다 놓거나 눌러서 고르세요 (JPG·PNG·TIFF, 4X·10X 섞어도 됨)</label>
+      <div class="grid small" style="margin-top:10px">
+        <label>4X 스케일 바 (µm)<input id="bar4" type="number" value="200"></label><label>10X 스케일 바 (µm)<input id="bar10" type="number" value="100"></label>
+        <label>파일 이름에 일차(D7 등)가 없을 때<input id="dayIn" type="number" min="0" placeholder="일차"></label>
+        <label>파일 이름에 배율이 없을 때<select id="magIn"><option value="4">4X</option><option value="10">10X</option></select></label></div>
+      <p class="small muted">파일 이름의 D7, 4x/10x를 읽습니다. 같은 날 4X 2장 이상(권장 4장)과 10X 사진을 함께 넣으면 계대 판단·콜로니 크기·세포 상태가 모두 나옵니다.</p>
+      <div class="status" id="imgStatus">${esc(imgMsg)}</div></div>
+      ${Object.keys(byDay).sort((a, b) => (+a) - (+b)).map((d) => `<div class="card"><h3 style="margin-top:0">D${esc(d)}</h3><div class="thumbs">${byDay[d].map((im) => `<figure>${im.thumb ? `<img src="${im.thumb}" alt="">` : ""}<div>${esc(im.name)}</div><div>${im.mag}X · ${im.error ? `<span style="color:var(--bad)">${esc(im.error)}</span>` : im.mag === 10 && im.regions ? `good ${im.regions.good} · bad ${im.regions.bad} · 과밀 ${im.regions.over}` : `${R.pct(im.conf)} · 콜로니 ${im.n}`}</div><button class="link noprint" data-delimg="${im.id}">빼기</button></figure>`).join("")}</div></div>`).join("")}`;
+  }
+  function qpcrTab(b) {
+    return `<div class="card noprint"><h2>qPCR 결과 넣기</h2>
+      <label class="drop" id="qDrop"><input type="file" id="qFile" accept=".xls,.xlsx" multiple hidden>장비 Results 내보내기 파일(.xls/.xlsx)을 끌어다 놓거나 고르세요 — 배엽별로 나눠 잰 판을 함께 넣으면 시료 이름으로 합쳐 판정합니다</label>
+      <div class="status" id="qStatus">${esc(qMsg)}</div></div>
+      ${b.qpcr.map((q) => `<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(q.file)}</h3><button class="link noprint" data-delq="${q.id}">빼기</button></div>
+        <p class="small muted">${q.error ? esc(q.error) : `기준 시료 ${esc(q.calibrator)} · 오류 ${q.counts.error} · 경고 ${q.counts.warn} · 안내 ${q.counts.info}${q.instRef ? ` · 장비 분석 기준 유전자 ${esc(q.instRef)}` : ""}`}</p>
+        <ul class="list small">${(q.flags || []).map((f) => `<li class="${f.level === "error" ? "bad" : f.level}">${esc(f.text)}</li>`).join("")}</ul></div>`).join("")}`;
+  }
+  function logTab(b) {
+    return `<div class="card"><h2>결정 기록</h2><p class="small muted">계대, picking, 보류, 폐기 같은 판단과 그 이유를 남깁니다. 배치 리포트에 그대로 들어갑니다.</p>
+      <div class="row noprint"><input id="logDate" type="date" value="${today()}"><select id="logKind"><option>계대</option><option>배지 교체</option><option>picking</option><option>보류</option><option>재검</option><option>폐기</option><option>기타</option></select>
+      <input id="logText" placeholder="내용과 이유" style="flex:1;min-width:200px"><button id="addLog" class="primary">기록</button></div>
+      <ul class="list">${b.log.map((l, i) => `<li class="info"><b>${esc(l.date)} · ${esc(l.kind)}</b> ${esc(l.text)} <button class="link noprint" data-dellog="${i}">지우기</button></li>`).join("") || '<li class="info">아직 기록이 없습니다.</li>'}</ul></div>`;
+  }
+  function render() {
+    renderList();
+    const b = batch(); if (!b) { $("#main").innerHTML = '<div class="card empty">왼쪽에서 배치를 고르거나 새로 만드세요.</div>'; return; }
+    const s = R.summarize(b), T = [["overview", "요약"], ["photos", `사진 ${b.images.length}`], ["qpcr", `qPCR ${b.qpcr.length}`], ["log", `결정 기록 ${b.log.length}`], ["info", "배치 정보"]];
+    $("#main").innerHTML = `<div class="tabs">${T.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}<span style="flex:1"></span><button id="report" class="primary">배치 리포트</button></div>` +
+      ({ overview: () => overview(b, s), photos: () => photosTab(b), qpcr: () => qpcrTab(b), log: () => logTab(b), info: () => infoTab(b) }[tab])();
+    wire();
+  }
+  function dropzone(zone, input, fn) {
+    if (!zone) return;
+    input.onchange = (e) => { fn([...e.target.files]); e.target.value = ""; };
+    ["dragenter", "dragover"].forEach((t) => zone.addEventListener(t, (e) => { e.preventDefault(); zone.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((t) => zone.addEventListener(t, (e) => { e.preventDefault(); zone.classList.remove("over"); }));
+    zone.addEventListener("drop", (e) => fn([...e.dataTransfer.files]));
+  }
+  function wire() {
+    const b = batch();
+    document.querySelectorAll("[data-tab]").forEach((x) => (x.onclick = () => { tab = x.dataset.tab; render(); }));
+    document.querySelectorAll("[data-f]").forEach((x) => (x.onchange = () => { b[x.dataset.f] = x.value; save(); renderList(); }));
+    dropzone($("#imgDrop"), $("#imgFile"), addImages); dropzone($("#qDrop"), $("#qFile"), addQpcr);
+    document.querySelectorAll("[data-delimg]").forEach((x) => (x.onclick = () => { b.images = b.images.filter((i) => i.id !== x.dataset.delimg); save(); render(); }));
+    document.querySelectorAll("[data-delq]").forEach((x) => (x.onclick = () => { b.qpcr = b.qpcr.filter((i) => i.id !== x.dataset.delq); relineage(b); save(); render(); }));
+    document.querySelectorAll("[data-dellog]").forEach((x) => (x.onclick = () => { b.log.splice(+x.dataset.dellog, 1); save(); render(); }));
+    if ($("#addLog")) $("#addLog").onclick = () => { const t = $("#logText").value.trim(); if (!t) return; b.log.push({ date: $("#logDate").value, kind: $("#logKind").value, text: t }); b.log.sort((a, c) => a.date.localeCompare(c.date)); save(); render(); };
+    if ($("#delBatch")) $("#delBatch").onclick = () => { if (!confirm(`'${b.name}' 배치를 지울까요? 되돌릴 수 없습니다.`)) return; batches = batches.filter((x) => x.id !== b.id); cur = batches[0] ? batches[0].id : null; save(); render(); };
+    $("#report").onclick = () => download(`${b.name}_report_${today()}.html`, report(b), "text/html");
+  }
+
+  // ---------------- 배치 리포트 ----------------
+  function report(b) {
+    const s = R.summarize(b), css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
+    const keepTab = tab, parts = [];
+    ["overview", "info", "log"].forEach((k) => { tab = k; parts.push(({ overview: () => overview(b, s), info: () => infoTab(b), log: () => logTab(b) })[k]()); }); tab = keepTab;
+    const qs = qpcrTab(b).replace(/<div class="card noprint">[\s\S]*?<div class="status" id="qStatus">[\s\S]*?<\/div><\/div>/, "");
+    const imgs = b.images.length ? `<div class="card"><h2>사진 판정</h2><div class="thumbs">${b.images.map((im) => `<figure>${im.thumb ? `<img src="${im.thumb}">` : ""}<div>D${im.day ?? "?"} · ${im.mag}X · ${esc(im.name)}</div><div>${im.error ? esc(im.error) : im.mag === 10 && im.regions ? `good ${im.regions.good} · bad ${im.regions.bad} · 과밀 ${im.regions.over}` : `${R.pct(im.conf)} · 콜로니 ${im.n}`}</div></figure>`).join("")}</div></div>` : "";
+    const body = (parts.join("") + imgs + qs).replace(/<div class="row noprint">[\s\S]*?<\/div>/g, "").replace(/<input[^>]*value="([^"]*)"[^>]*>/g, "<b>$1</b>").replace(/<input[^>]*>/g, "").replace(/<select[\s\S]*?<\/select>/g, `<b>${b.method === "single" ? "single cell" : "clump"}</b>`).replace(/<button[\s\S]*?<\/button>/g, "").replace(/<textarea[^>]*>([\s\S]*?)<\/textarea>/g, "$1");
+    return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(b.name)} 배치 리포트</title><style>${css} main{max-width:1000px;margin:0 auto;padding:20px}</style></head><body><main>
+      <h1>${esc(b.name)} — 배치 리포트</h1><p class="muted small">만든 시각 ${new Date().toLocaleString("ko-KR")} · iPSC 배양·QC 워크벤치 v${APP_VERSION} · 연구용 보조 자료이며 최종 판단은 연구자가 합니다.</p>${body}</main></body></html>`;
+  }
+  function download(name, text, type) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+
+  // ---------------- 예시 배치 ----------------
+  async function demo() {
+    const b = newBatch({ name: "예시 배치", line: "예시 iPSC", passage: "20", method: "single", seeded: "10000", seedDate: today(), memo: "공개 예시: D7 4X 사진 3장 + 3배엽 qPCR 3판(세포주 이름을 지운 실제 값)" });
+    tab = "overview"; render();
+    (window.QDEMO || []).forEach((d) => addPlate(b, Q.parseRows(d.rows, d.name))); relineage(b); save(); render();
+    const files = await Promise.all([1, 2, 3].map(async (i) => new File([await (await fetch(`examples/medium-${i}.jpg`)).blob()], `example D7 4x-${i}.jpg`, { type: "image/jpeg" })));
+    tab = "photos"; render(); await addImages(files); tab = "overview"; render();
+  }
+
+  // ---------------- 연결 ----------------
+  $("#newBatch").onclick = () => { newBatch(); tab = "info"; render(); };
+  $("#batchList").onclick = (e) => { const x = e.target.closest("[data-b]"); if (x) { cur = x.dataset.b; tab = "overview"; render(); } };
+  $("#exportAll").onclick = () => download(`ipsc_batches_${today()}.json`, JSON.stringify({ app: "ipsc-workbench", version: APP_VERSION, exported: new Date().toISOString(), batches }, null, 1), "application/json");
+  $("#importBtn").onclick = () => $("#importFile").click();
+  $("#importFile").onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    try { const d = JSON.parse(await f.text()), list = d.batches || []; let n = 0;
+      list.forEach((b) => { if (!batches.some((x) => x.id === b.id)) { batches.push(b); n++; } });
+      save(); cur = cur || (batches[0] && batches[0].id); render(); alert(`배치 ${n}개를 불러왔습니다 (이미 있는 배치는 건너뜀).`);
+    } catch (err) { alert("불러오지 못했습니다: " + err.message); }
+  };
+  $("#demoBatch").onclick = demo;
+  load(); cur = batches[0] ? batches[0].id : null; render();
+})();
