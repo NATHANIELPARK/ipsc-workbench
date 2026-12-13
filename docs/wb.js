@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.4.0";
+  const APP_VERSION = "0.4.1";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -31,8 +31,8 @@
   }
 
   // ---------------- 사진 엔진 (culture-assist worker) ----------------
-  // 사진 여러 장을 동시에 처리: 작업 공간(worker)을 여러 개 띄워 나눠 맡긴다 (휴대폰 2개, PC 최대 4개)
-  const POOL_MAX = window.POOL_N || Math.max(1, Math.min(matchMedia("(pointer: coarse)").matches ? 2 : 4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+  // 사진 여러 장을 동시에 처리: 작업 공간(worker)을 여러 개 띄워 나눠 맡긴다 (휴대폰 1개, PC 최대 4개 — 휴대폰은 메모리 한계 때문)
+  const POOL_MAX = window.POOL_N || Math.max(1, Math.min(matchMedia("(pointer: coarse)").matches ? 1 : 4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
   const pool = []; let seq = 0; const pending = new Map();
   function spawn() {
     return new Promise((resolve) => {
@@ -309,5 +309,30 @@
     } catch (err) { alert("불러오지 못했습니다: " + err.message); }
   };
   $("#demoBatch").onclick = demo;
+
+  // ---------------- 의견 보내기 (숫자·판정·적은 글만. 이름과 사진은 넣지 않는다) ----------------
+  const FEEDBACK = { formUrl: "https://docs.google.com/forms/d/e/1FAIpQLSdimr_lyEyhXcFbP64QeKR0RFrb_3e5p4uhtYNCxvBsF4a3rw/viewform", entries: { summary: "entry.1893405636", comment: "entry.1725748936" } };
+  function feedbackText() {
+    const b = batch(), lines = [`tool: ipsc-workbench web ${APP_VERSION}`];
+    if (b) {
+      const s = ctx(b).s, lin = (b.qpcr.find((x) => x.lineage) || {}).lineage || [];
+      lines.push(`batch: method ${b.method} | vessel ${b.vessel} | seeded ${b.seeded || "-"} /cm2 | status ${s.status}`);
+      s.timeline.forEach((t) => lines.push(`D${t.day}: 4X ${t.n4 ? R.pct(t.conf) + " (" + t.n4 + ")" : "-"} | size ${t.size ? (t.size.verdict || "-") + (t.size.median ? " " + R.fmt(t.size.median) + "um" : "") : "-"} | 10X ${t.state ? t.state.verdict + (t.state.counts.n ? ` (good ${t.state.counts.good} bad ${t.state.counts.bad} over ${t.state.counts.over})` : "") : "-"} | passage ${t.passage ? t.passage.action : "-"}`));
+      const errs = b.images.filter((i) => i.error).length; if (errs) lines.push(`image errors: ${errs}`);
+      if (lin.length) lines.push("qPCR: " + lin.map((j) => `${j.lineage} ${j.verdict}${j.alarms.length ? " alarms " + j.alarms.length : ""}`).join("; "));
+    } else lines.push("batch: none");
+    lines.push(`comment: ${$("#fbCom").value.trim()}`);
+    return lines.join("\n").slice(0, 1800);
+  }
+  const fbSync = () => { $("#fbPreview").textContent = feedbackText(); $("#fbSend").disabled = !$("#fbOk").checked; };
+  $("#fbCom").oninput = fbSync; $("#fbOk").onchange = fbSync;
+  document.querySelector("aside details").ontoggle = fbSync;
+  $("#fbSend").closest(".card").addEventListener("pointerdown", fbSync, true);   // 배치를 바꾼 뒤에도 미리 보기가 최신이 되게
+  $("#fbSend").onclick = () => {
+    if (!$("#fbOk").checked) return;
+    const p = new URLSearchParams({ usp: "pp_url" }); p.set(FEEDBACK.entries.summary, feedbackText());
+    if ($("#fbCom").value.trim()) p.set(FEEDBACK.entries.comment, $("#fbCom").value.trim());
+    window.open(FEEDBACK.formUrl + "?" + p.toString(), "_blank", "noopener");
+  };
   load(); cur = batches[0] ? batches[0].id : null; render();
 })();
