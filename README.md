@@ -9,7 +9,7 @@ iPSC 배치(lot) 하나를 **파종 → 배양 사진 판정 → 계대 판단 �
 | 10X 사진 | 부분별 세포 상태(good / bad / 과밀), 과밀→분화 진행 | culture-assist |
 | qPCR | 데이터 품질 점검, ΔΔCt, 3배엽 분화 판정·오염 경보 | [qpcr-assist](https://github.com/NATHANIELPARK/qpcr-assist) |
 
-웹: https://nathanielpark.github.io/ipsc-workbench/ · 첫 화면의 "예시 배치로 둘러보기"로 바로 확인할 수 있습니다. · [English overview](#english-overview)
+웹: https://nathanielpark.github.io/ipsc-workbench/ · 첫 화면의 "예시 배치 보기"로 바로 확인할 수 있습니다. · [English overview](#english-overview)
 
 ## 쓰는 법
 
@@ -105,7 +105,7 @@ Nathaniel Park (GitHub NATHANIELPARK) · jubranp@gmail.com · MIT License
 
 **ipsc-workbench** keeps one iPSC batch (lot) in a single record, from seeding to trilineage verification. It runs entirely in the browser: images and qPCR files are processed on your device and are not uploaded. The interface is in Korean for now.
 
-Web: https://nathanielpark.github.io/ipsc-workbench/ — press the large green button on the first screen ("예시 배치로 둘러보기") to load an example batch.
+Web: https://nathanielpark.github.io/ipsc-workbench/ — press the large green button on the first screen ("예시 배치 보기") to load an example batch.
 
 | Input | What it reports |
 | --- | --- |

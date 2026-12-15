@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.5.1";
+  const APP_VERSION = "0.6.0";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -247,13 +247,8 @@
       <ul class="list">${b.log.map((l, i) => `<li class="info"><b>${esc(l.date)} · ${esc(l.kind)}</b> ${esc(l.text)} <button class="link noprint" data-dellog="${i}">지우기</button></li>`).join("") || '<li class="info">아직 기록이 없습니다.</li>'}</ul></div>`;
   }
   // 처음 온 사람에게: 무엇을 하는 도구인지 세 줄 + 바로 눌러 볼 예시
-  const WELCOME = `<div class="card welcome"><h2>iPSC 배치 하나를 파종부터 3배엽 검증까지 한 기록으로</h2>
-    <p class="muted" style="margin:0">현미경 사진과 qPCR 결과 파일을 넣으면 같은 기준으로 재고, 다음 작업을 제안합니다. 사진과 파일은 이 브라우저 밖으로 나가지 않습니다.</p>
-    <div class="steps"><div><b>1. 사진을 넣습니다</b><span>4X 사진으로 면적 비율과 콜로니 크기를, 10X 사진으로 세포 상태를 잽니다.</span></div>
-      <div><b>2. qPCR 파일을 넣습니다</b><span>기준 유전자 설정과 반복 차이를 점검하고 3배엽 분화를 판정합니다.</span></div>
-      <div><b>3. 작업 지시를 확인합니다</b><span>계대 시점과 다음 파종 밀도를 제안하고, 근거가 부족하면 보류합니다. 확정한 지시는 로봇 프로토콜로 내보낼 수 있습니다.</span></div></div>
-    <div class="row"><button class="primary big" id="demoBig">예시 배치로 둘러보기</button><button class="big" id="newBig">내 배치 만들기</button></div>
-    <p class="small muted" style="margin:10px 0 0">예시는 실제 측정값(세포주 이름은 지움)입니다. 처음 한 번은 판정 모델을 내려받느라 10~40초쯤 걸립니다.</p></div>`;
+  const WELCOME = `<div class="card welcome"><h2>배치를 만들거나 예시로 둘러보세요</h2>
+    <div class="row"><button class="primary big" id="demoBig">예시 배치 보기</button><button class="big" id="newBig">새 배치 만들기</button></div></div>`;
   function render() {
     renderList();
     const b = batch(); if (!b) { $("#main").innerHTML = WELCOME; $("#demoBig").onclick = demo; $("#newBig").onclick = () => $("#newBatch").click(); return; }
@@ -357,7 +352,11 @@
   const fbSync = () => { $("#fbPreview").textContent = feedbackText(); $("#fbSend").disabled = !$("#fbOk").checked; };
   $("#fbCom").oninput = fbSync; $("#fbOk").onchange = fbSync;
   $("#fbDet").ontoggle = fbSync;
-  $("#fbSend").closest(".card").addEventListener("pointerdown", fbSync, true);   // 배치를 바꾼 뒤에도 미리 보기가 최신이 되게
+  // 설명과 의견 칸은 화면에 깔지 않고 버튼으로 연다
+  const openDlg = (id) => { const d = $(id); if (d.showModal) d.showModal(); else d.setAttribute("open", ""); };
+  $("#helpBtn").onclick = () => openDlg("#helpDlg");
+  $("#fbBtn").onclick = () => { fbSync(); openDlg("#fbDlg"); };
+  document.querySelectorAll("dialog").forEach((d) => { d.addEventListener("click", (e) => { if (e.target === d || e.target.closest("[data-close]")) d.close ? d.close() : d.removeAttribute("open"); }); });
   $("#fbSend").onclick = () => {
     if (!$("#fbOk").checked) return;
     const p = new URLSearchParams({ usp: "pp_url" }); p.set(FEEDBACK.entries.summary, feedbackText());
