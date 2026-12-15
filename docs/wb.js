@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.6.0";
+  const APP_VERSION = "0.7.0";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -106,10 +106,7 @@
     for (const f of files) {
       try {
         st.textContent = `${f.name} 읽는 중…`;
-        const buf = await f.arrayBuffer();
-        let wb = XLSX.read(buf, { type: "array", sheets: "Results" }); if (!wb.Sheets.Results) wb = XLSX.read(buf, { type: "array", sheets: 0 });
-        const sh = wb.Sheets.Results ? "Results" : wb.SheetNames.find((n) => wb.Sheets[n]);
-        addPlate(b, Q.parseRows(XLSX.utils.sheet_to_json(wb.Sheets[sh], { header: 1, raw: true, defval: null }), f.name));
+        addPlate(b, Q.parseFile(await f.arrayBuffer(), f.name, XLSX));
       } catch (e) { b.qpcr.push({ id: uid(), file: f.name, error: e.message, counts: { error: 1 } }); }
     }
     st.textContent = ""; relineage(b); save(); render();
@@ -200,7 +197,7 @@
   }
   function qpcrTab(b) {
     return `<div class="card noprint"><h2>qPCR 결과 넣기</h2>
-      <label class="drop" id="qDrop"><input type="file" id="qFile" accept=".xls,.xlsx" multiple hidden>장비 Results 내보내기 파일(.xls/.xlsx)을 끌어다 놓거나 고르세요 — 배엽별로 나눠 잰 판을 함께 넣으면 시료 이름으로 합쳐 판정합니다</label>
+      <label class="drop" id="qDrop"><input type="file" id="qFile" accept=".xls,.xlsx,.eds" multiple hidden>장비 Results 내보내기 파일(.xls/.xlsx)이나 .eds 원본을 끌어다 놓거나 고르세요 — 배엽별로 나눠 잰 판을 함께 넣으면 시료 이름으로 합쳐 판정합니다</label>
       <div class="status" id="qStatus">${esc(qMsg)}</div></div>
       ${b.qpcr.map((q) => `<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(q.file)}</h3><button class="link noprint" data-delq="${q.id}">빼기</button></div>
         <p class="small muted">${q.error ? esc(q.error) : `기준 시료 ${esc(q.calibrator)} · 오류 ${q.counts.error} · 경고 ${q.counts.warn} · 안내 ${q.counts.info}${q.instRef ? ` · 장비 분석 기준 유전자 ${esc(q.instRef)}` : ""}`}</p>
