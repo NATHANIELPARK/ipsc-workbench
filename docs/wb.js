@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.4.1";
+  const APP_VERSION = "0.5.0";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -142,22 +142,39 @@
       : '<p class="small muted">아직 배치가 없습니다.</p>';
   }
   const field = (k, label, type = "text", extra = "") => `<label>${label}<input data-f="${k}" type="${type}" value="${esc(batch()[k])}" ${extra}></label>`;
+  const LEAD = { "보류": "먼저 풀어야 할 조건이 있어 다음 단계로 넘기지 않습니다.", "3배엽 재확인 필요": "3배엽 판정에서 다시 확인할 시료가 있습니다.", "3배엽 확인": "세 배엽 모두 분화가 확인됐습니다.", "계대 시점": "계대할 시점입니다.", "배양 중": "배양 중입니다." };
+  const RANK = { bad: 0, warn: 1, info: 2, ok: 3 };
+  // 요약: 맨 위에 '지금 할 일'을 한 번만 보여 주고, 근거·보류 조건·작업 지시 제안은 접어 둔다. c가 없으면(리포트) 모두 펼친다.
   function overview(b, s, c) {
+    const O = c ? "" : " open";
     const lvl = s.status === "3배엽 확인" ? "ok" : /재확인|보류/.test(s.status) ? "bad" : s.status === "계대 시점" ? "warn" : "info";
-    const holdBox = c && c.open.length ? `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">보류 조건 ${c.open.length}건</h2><button class="link noprint" data-tab="orders">작업 지시 탭에서 보기 →</button></div><ul class="list">${c.open.map((h) => `<li class="${h.level}"><b>${esc(h.reason)}</b><div class="small">해제: ${esc(h.release)}</div></li>`).join("")}</ul></div>` : "";
-    const ordBox = c && (c.pending.length || b.orders.some((o) => !o.done)) ? `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">작업 지시</h2><button class="link noprint" data-tab="orders">작업 지시 탭에서 보기 →</button></div><ul class="list">${b.orders.filter((o) => !o.done).map((o) => `<li class="warn"><b>${esc(o.due || "날짜 미정")} · ${esc(o.title)}</b> <span class="small">(확정)</span></li>`).join("")}${c.pending.map((o) => `<li class="info">${esc(o.due || "날짜 미정")} · ${esc(o.title)} <span class="small">(제안)</span></li>`).join("")}</ul></div>` : "";
+    const todo = [...s.todo].sort((x, y) => RANK[x.level] - RANK[y.level]);
+    const notes = s.last ? [...(s.last.passage ? s.last.passage.notes : []), ...(s.last.size ? s.last.size.notes : []), ...(s.last.state ? s.last.state.notes : [])] : [];
+    const holdBox = c && c.open.length ? `<details class="fold"${O}><summary>보류 조건 ${c.open.length}건과 해제 방법</summary><ul class="list">${c.open.map((h) => `<li class="${h.level}"><b>${esc(h.reason)}</b><div class="small">해제: ${esc(h.release)}</div></li>`).join("")}</ul><button class="link noprint" data-tab="orders">작업 지시 탭에서 처리하기 →</button></details>` : "";
+    const nOrd = c ? c.pending.length + b.orders.filter((o) => !o.done).length : 0;
+    const ordBox = nOrd ? `<details class="fold"${O}><summary>작업 지시 ${nOrd}건 (확정 ${b.orders.filter((o) => !o.done).length} · 제안 ${c.pending.length})</summary><ul class="list">${b.orders.filter((o) => !o.done).map((o) => `<li class="warn"><b>${esc(o.due || "날짜 미정")} · ${esc(o.title)}</b> <span class="small">(확정)</span></li>`).join("")}${c.pending.map((o) => `<li class="info">${esc(o.due || "날짜 미정")} · ${esc(o.title)} <span class="small">(제안)</span></li>`).join("")}</ul><button class="link noprint" data-tab="orders">작업 지시 탭에서 확정하기 →</button></details>` : "";
+    const noteBox = notes.length ? `<details class="fold"${O}><summary>D${s.last.day} 판단 근거 ${notes.length}개</summary><ul class="list small">${notes.map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul></details>` : "";
     const tl = s.timeline.map((t) => `<tr><td><b>D${t.day}</b></td>
       <td>${t.n4 ? `${R.pct(t.conf)} <span class="muted small">(${t.n4}장)</span>` : "-"}</td>
       <td>${t.size ? `<span class="badge ${LVL[t.size.level]}">${esc(t.size.verdict || "-")}</span>${t.size.median ? ` <span class="small muted">중앙값 ${R.fmt(t.size.median)} µm</span>` : ""}` : "-"}</td>
-      <td>${t.state ? `<span class="badge ${LVL[t.state.level]}">${esc(t.state.verdict)}</span> <span class="small muted">${t.state.counts.n ? `good ${t.state.counts.good} · bad ${t.state.counts.bad} · 과밀 ${t.state.counts.over}` : ""}</span>` : "-"}</td>
+      <td>${t.state ? `<span class="badge ${LVL[t.state.level]}">${esc(t.state.verdict)}</span> <span class="small muted">${t.state.counts.n ? `good ${t.state.counts.good} · bad ${t.state.counts.bad} · 과밀 ${t.state.counts.over}` : ""}</span>` : '<span class="muted small">10X 사진 없음</span>'}</td>
       <td>${t.passage ? `<span class="badge ${LVL[t.passage.level]}">${esc(t.passage.action)}</span>${t.passage.next ? ` <span class="small muted">다음 ${R.fmt(t.passage.next)}/cm²</span>` : ""}` : "-"}</td></tr>`).join("");
+    // 숫자 옆에 무엇을 쟀는지 보이게: 마지막 일차의 측정 사진(콜로니 표시)을 함께 둔다
+    const shots = c && s.last ? b.images.filter((im) => im.day === s.last.day && im.thumb && !im.error).slice(0, 4) : [];
+    const shotBox = shots.length ? `<div class="thumbs noprint">${shots.map((im) => `<figure><img src="${im.thumb}" alt="D${im.day} ${im.mag}X 측정 사진"><div>D${im.day} · ${im.mag}X · ${im.mag === 10 && im.regions ? `good ${im.regions.good} · bad ${im.regions.bad} · 과밀 ${im.regions.over}` : R.pct(im.conf)}</div></figure>`).join("")}</div>` : "";
     const lin = (b.qpcr.find((x) => x.lineage) || {}).lineage || [];
-    return holdBox + `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(b.name)}</h2><span class="badge ${LVL[lvl]}">${esc(s.status)}</span></div>
-      <h3>지금 할 일</h3><ul class="list">${s.todo.map((t) => `<li class="${t.level}">${esc(t.text)}</li>`).join("") || '<li class="info">할 일이 없습니다.</li>'}</ul>
-      ${s.last ? `<h3>D${s.last.day} 근거</h3><ul class="list small">${[...(s.last.passage ? s.last.passage.notes : []), ...(s.last.size ? s.last.size.notes : []), ...(s.last.state ? s.last.state.notes : [])].map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul>` : ""}
-    </div>${ordBox}
-    <div class="card"><h2>배양 타임라인</h2>${tl ? `<div class="scroll"><table><tr><th>일차</th><th>4X 면적 비율</th><th>콜로니 크기</th><th>10X 세포 상태</th><th>계대 판단</th></tr>${tl}</table></div>` : '<p class="muted small">사진을 넣으면 일차별로 쌓입니다.</p>'}</div>
-    ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2><div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>경보·알림</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td><ul class="list small">${j.alarms.map((a) => `<li class="${a.level}">${esc(a.text)}</li>`).join("")}${j.notes.map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul></td></tr>`).join("")}</table></div></div>` : ""}`;
+    const alarmCell = (j) => { const items = [...j.alarms.map((a) => `<li class="${a.level}">${esc(a.text)}</li>`), ...j.notes.map((n) => `<li class="info">${esc(n)}</li>`)];
+      if (!items.length) return '<span class="muted small">없음</span>';
+      const nb = j.alarms.filter((a) => a.level === "bad").length, nw = j.alarms.filter((a) => a.level === "warn").length, ni = j.notes.length;
+      const sum = [nb ? `<span class="badge b-bad">경보 ${nb}</span>` : "", nw ? `<span class="badge b-warn">주의 ${nw}</span>` : "", ni ? `<span class="badge b-info">알림 ${ni}</span>` : ""].filter(Boolean).join(" ");
+      return `<details class="fold" style="margin:0"${O}><summary>${sum}</summary><ul class="list small">${items.join("")}</ul></details>`; };
+    return `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(b.name)}</h2><span class="badge ${LVL[lvl]}">${esc(s.status)}</span></div>
+      <p class="lead">${esc(LEAD[s.status] || "")}</p>
+      <h3>지금 할 일</h3><ul class="list">${todo.map((t) => `<li class="${t.level}">${esc(t.text)}</li>`).join("") || '<li class="info">할 일이 없습니다.</li>'}</ul>
+      ${holdBox}${ordBox}${noteBox}
+    </div>
+    <div class="card"><h2>배양 타임라인</h2>${tl ? `<div class="scroll"><table><tr><th>일차</th><th>4X 면적 비율</th><th>콜로니 크기</th><th>10X 세포 상태</th><th>계대 판단</th></tr>${tl}</table></div>${shotBox}` : '<p class="muted small">사진을 넣으면 일차별로 쌓입니다.</p>'}</div>
+    ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2><div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>다른 배엽 마커</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td>${alarmCell(j)}</td></tr>`).join("")}</table></div></div>` : ""}`;
   }
   const vsel = (k, label, same = false) => `<label>${label}<select data-f="${k}">${same ? `<option value="" ${!batch()[k] ? "selected" : ""}>지금과 같게</option>` : ""}${Object.keys(R.VESSELS).map((v) => `<option ${batch()[k] === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>`;
   function infoTab(b) {
@@ -229,9 +246,17 @@
       <input id="logText" placeholder="내용과 이유" style="flex:1;min-width:200px"><button id="addLog" class="primary">기록</button></div>
       <ul class="list">${b.log.map((l, i) => `<li class="info"><b>${esc(l.date)} · ${esc(l.kind)}</b> ${esc(l.text)} <button class="link noprint" data-dellog="${i}">지우기</button></li>`).join("") || '<li class="info">아직 기록이 없습니다.</li>'}</ul></div>`;
   }
+  // 처음 온 사람에게: 무엇을 하는 도구인지 세 줄 + 바로 눌러 볼 예시
+  const WELCOME = `<div class="card welcome"><h2>iPSC 배치 하나를 파종부터 3배엽 검증까지 한 기록으로</h2>
+    <p class="muted" style="margin:0">현미경 사진과 qPCR 결과 파일을 넣으면 같은 기준으로 재고, 다음 작업을 제안합니다. 사진과 파일은 이 브라우저 밖으로 나가지 않습니다.</p>
+    <div class="steps"><div><b>1. 사진을 넣습니다</b><span>4X 사진으로 면적 비율과 콜로니 크기를, 10X 사진으로 세포 상태를 잽니다.</span></div>
+      <div><b>2. qPCR 파일을 넣습니다</b><span>기준 유전자 설정과 반복 차이를 점검하고 3배엽 분화를 판정합니다.</span></div>
+      <div><b>3. 작업 지시를 확인합니다</b><span>계대 시점과 다음 파종 밀도를 제안하고, 근거가 부족하면 보류합니다. 확정한 지시는 로봇 프로토콜로 내보낼 수 있습니다.</span></div></div>
+    <div class="row"><button class="primary big" id="demoBig">예시 배치로 둘러보기</button><button class="big" id="newBig">내 배치 만들기</button></div>
+    <p class="small muted" style="margin:10px 0 0">예시는 실제 측정값(세포주 이름은 지움)입니다. 처음 한 번은 판정 모델을 내려받느라 10~40초쯤 걸립니다.</p></div>`;
   function render() {
     renderList();
-    const b = batch(); if (!b) { $("#main").innerHTML = '<div class="card empty">왼쪽에서 배치를 고르거나 새로 만드세요.</div>'; return; }
+    const b = batch(); if (!b) { $("#main").innerHTML = WELCOME; $("#demoBig").onclick = demo; $("#newBig").onclick = () => $("#newBatch").click(); return; }
     const c = ctx(b), s = c.s; save();
     const T = [["overview", "요약"], ["photos", `사진 ${b.images.length}`], ["qpcr", `qPCR ${b.qpcr.length}`], ["orders", `작업 지시${c.open.length + c.pending.length + b.orders.filter((o) => !o.done).length ? " " + (c.open.length + c.pending.length + b.orders.filter((o) => !o.done).length) : ""}`], ["log", `결정 기록 ${b.log.length}`], ["info", "배치 정보"]];
     $("#main").innerHTML = `<div class="tabs">${T.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}<span style="flex:1"></span><button id="report" class="primary">배치 리포트</button></div>` +
@@ -288,7 +313,12 @@
   }
 
   // ---------------- 예시 배치 ----------------
+  let demoBusy = false;
   async function demo() {
+    if (demoBusy) return; demoBusy = true;
+    try { await demoRun(); } finally { demoBusy = false; }
+  }
+  async function demoRun() {
     const b = newBatch({ name: "예시 배치", line: "예시 iPSC", passage: "20", method: "single", seeded: "10000", seedDate: today(), memo: "공개 예시: D7 4X 사진 3장 + 3배엽 qPCR 3판(세포주 이름을 지운 실제 값)" });
     tab = "overview"; render();
     (window.QDEMO || []).forEach((d) => addPlate(b, Q.parseRows(d.rows, d.name))); relineage(b); save(); render();
@@ -326,7 +356,7 @@
   }
   const fbSync = () => { $("#fbPreview").textContent = feedbackText(); $("#fbSend").disabled = !$("#fbOk").checked; };
   $("#fbCom").oninput = fbSync; $("#fbOk").onchange = fbSync;
-  document.querySelector("aside details").ontoggle = fbSync;
+  $("#fbDet").ontoggle = fbSync;
   $("#fbSend").closest(".card").addEventListener("pointerdown", fbSync, true);   // 배치를 바꾼 뒤에도 미리 보기가 최신이 되게
   $("#fbSend").onclick = () => {
     if (!$("#fbOk").checked) return;

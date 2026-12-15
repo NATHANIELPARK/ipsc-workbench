@@ -7,6 +7,7 @@
   // colony-qc 성장 기준선: ln(지름 µm) = a + b·일차 (good 콜로니 27개, 1×10⁴ cells/cm²)
   const GROWTH = { a: 4.2378751348795864, b: 0.29410387826161893, s: 0.24566699314860158 };
   const MIN_D = { clump: 500, single: 300 }, FRAG_UM = 80;
+  const LIN_KO = { ectoderm: "외배엽", mesoderm: "중배엽", endoderm: "내배엽" };
   const fmt = (x) => Math.round(x).toLocaleString("en-US");
   const pct = (x) => Math.round(x * 100) + "%";
   const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
@@ -110,9 +111,9 @@
     const q = batch.qpcr || [];
     const lineage = q.flatMap((x) => x.lineage || []);
     if (q.some((x) => (x.counts || {}).error)) todo.push({ level: "bad", text: "qPCR 파일에 오류가 있습니다 (분석 전 내보내기 등) — 해당 파일을 확인하세요." });
-    if (q.some((x) => (x.counts || {}).warn)) todo.push({ level: "warn", text: `qPCR 품질 경고 ${q.reduce((s, x) => s + ((x.counts || {}).warn || 0), 0)}건 — 기준 유전자 설정, 반복 차이, NC를 확인하세요.` });
+    if (q.some((x) => (x.counts || {}).warn)) todo.push({ level: "warn", text: `qPCR 품질 경고 ${q.reduce((s, x) => s + ((x.counts || {}).warn || 0), 0)}건 — qPCR 탭에서 기준 유전자 설정, 반복 차이, NC를 확인하세요.` });
     lineage.forEach((j) => {
-      if (j.alarms && j.alarms.some((a) => a.level === "bad")) todo.push({ level: "bad", text: `${j.sample}: 다른 배엽 마커 이상 — 오염·시료 뒤바뀜 확인 후 재검` });
+      if (j.alarms && j.alarms.some((a) => a.level === "bad")) todo.push({ level: "bad", text: `${j.sample}(${LIN_KO[j.lineage] || j.lineage}) 시료에서 다른 배엽의 마커가 함께 올랐습니다 — 오염·시료 뒤바뀜을 확인하고 다시 재세요.` });
       else if (j.verdict === "border" || j.verdict === "fail") todo.push({ level: "warn", text: `${j.sample}: ${j.verdict === "border" ? "분화 경계 — ICC 등 추가 확인" : "분화 확인 안 됨"}` });
     });
     let status = "배양 중";
@@ -172,7 +173,7 @@
     lin.forEach((j) => {
       const bad = j.alarms.filter((a) => a.level === "bad");
       if (bad.length) {
-        holds.push({ key: `lin-${j.sample}`, level: "bad", reason: `${j.sample}: 다른 배엽 마커 이상 (${bad.map((a) => a.text.split(" — ")[0]).join(", ")})`, release: "같은 시료 재검 qPCR에서 이상 경보가 없으면 자동 해제" });
+        holds.push({ key: `lin-${j.sample}`, level: "bad", reason: `${j.sample}(${LIN_KO[j.lineage] || j.lineage}) 시료: 다른 배엽의 마커가 높음 (${bad.map((a) => a.text.split(" — ")[0]).join(", ")})`, release: "같은 시료 재검 qPCR에서 이상 경보가 없으면 자동 해제" });
         sug.push({ key: `retest-${j.sample}`, kind: "재검", due: null, title: `${j.sample} 3배엽 재검`, details: ["오염·시료 뒤바뀜 확인: 시료 라벨, RNA 추출·cDNA 순서, primer plate 배치", "같은 시료 cDNA로 해당 배엽·이상 마커 재측정(NC 포함)", "재검 판을 qPCR 탭에 넣으면 보류 조건을 다시 판정"] });
       } else if (j.verdict === "border") sug.push({ key: `icc-${j.sample}`, kind: "재검", due: null, title: `${j.sample} 분화 경계 — ICC 확인`, details: [`해당 배엽 마커: ${j.markers.map(([t, f]) => `${t} ×${f.toFixed(1)}`).join(", ")}`, "ICC로 단백질 수준 확인"] });
     });
