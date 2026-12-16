@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.7.0";
+  const APP_VERSION = "0.8.0";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -11,6 +11,7 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };   // 사용자 시간대의 오늘 (UTC 기준이면 한국 0~9시에 하루 전 날짜가 됨)
   const uid = () => Math.random().toString(36).slice(2, 10);
+  let animSig = null;                                   // 차트 움직임은 값이 바뀌었을 때 한 번만
   const LVL = { ok: "b-ok", warn: "b-warn", bad: "b-bad", info: "b-info" };
   $("#ver").textContent = "v" + APP_VERSION;
 
@@ -152,7 +153,7 @@
     const ordBox = nOrd ? `<details class="fold"${O}><summary>작업 지시 ${nOrd}건 (확정 ${b.orders.filter((o) => !o.done).length} · 제안 ${c.pending.length})</summary><ul class="list">${b.orders.filter((o) => !o.done).map((o) => `<li class="warn"><b>${esc(o.due || "날짜 미정")} · ${esc(o.title)}</b> <span class="small">(확정)</span></li>`).join("")}${c.pending.map((o) => `<li class="info">${esc(o.due || "날짜 미정")} · ${esc(o.title)} <span class="small">(제안)</span></li>`).join("")}</ul><button class="link noprint" data-tab="orders">작업 지시 탭에서 확정하기 →</button></details>` : "";
     const noteBox = notes.length ? `<details class="fold"${O}><summary>D${s.last.day} 판단 근거 ${notes.length}개</summary><ul class="list small">${notes.map((n) => `<li class="info">${esc(n)}</li>`).join("")}</ul></details>` : "";
     const tl = s.timeline.map((t) => `<tr><td><b>D${t.day}</b></td>
-      <td>${t.n4 ? `${R.pct(t.conf)} <span class="muted small">(${t.n4}장)</span>` : "-"}</td>
+      <td class="num">${t.n4 ? `${R.pct(t.conf)} <span class="muted small">(${t.n4}장)</span>` : "-"}</td>
       <td>${t.size ? `<span class="badge ${LVL[t.size.level]}">${esc(t.size.verdict || "-")}</span>${t.size.median ? ` <span class="small muted">중앙값 ${R.fmt(t.size.median)} µm</span>` : ""}` : "-"}</td>
       <td>${t.state ? `<span class="badge ${LVL[t.state.level]}">${esc(t.state.verdict)}</span> <span class="small muted">${t.state.counts.n ? `good ${t.state.counts.good} · bad ${t.state.counts.bad} · 과밀 ${t.state.counts.over}` : ""}</span>` : '<span class="muted small">10X 사진 없음</span>'}</td>
       <td>${t.passage ? `<span class="badge ${LVL[t.passage.level]}">${esc(t.passage.action)}</span>${t.passage.next ? ` <span class="small muted">다음 ${R.fmt(t.passage.next)}/cm²</span>` : ""}` : "-"}</td></tr>`).join("");
@@ -165,13 +166,48 @@
       const nb = j.alarms.filter((a) => a.level === "bad").length, nw = j.alarms.filter((a) => a.level === "warn").length, ni = j.notes.length;
       const sum = [nb ? `<span class="badge b-bad">경보 ${nb}</span>` : "", nw ? `<span class="badge b-warn">주의 ${nw}</span>` : "", ni ? `<span class="badge b-info">알림 ${ni}</span>` : ""].filter(Boolean).join(" ");
       return `<details class="fold" style="margin:0"${O}><summary>${sum}</summary><ul class="list small">${items.join("")}</ul></details>`; };
-    return `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(b.name)}</h2><span class="badge ${LVL[lvl]}">${esc(s.status)}</span></div>
-      <p class="lead">${esc(LEAD[s.status] || "")}</p>
-      <h3>지금 할 일</h3><ul class="list">${todo.map((t) => `<li class="${t.level}">${esc(t.text)}</li>`).join("") || '<li class="info">할 일이 없습니다.</li>'}</ul>
+    const meta = [b.line ? esc(b.line) : "", b.passage ? "P" + esc(b.passage) : "", b.method === "clump" ? "clump" : "single cell"].filter(Boolean).join(" · ");
+    const seed = [b.seedDate ? esc(b.seedDate) : "", b.seeded ? R.fmt(+b.seeded) + " cells/cm²" : ""].filter(Boolean).join(" · ");
+    const lastTxt = s.last ? `D${s.last.day}${s.last.n4 ? " · 4X 면적 비율 " + R.pct(s.last.conf) : ""}` : "";
+    const srow = (k, v) => (v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : "");
+    const th = (h) => `<th${/비율|배수/.test(h) ? ' class="num"' : ""}>${h}</th>`;
+    return `<div class="card"><h2>${esc(b.name)}</h2><dl class="sum">
+      ${srow("상태", `<span class="badge ${LVL[lvl]}">${esc(s.status)}</span><div class="lead">${esc(LEAD[s.status] || "")}</div>`)}
+      ${srow("세포주", meta)}${srow("파종", seed)}${srow("마지막 측정", lastTxt)}
+      ${srow("지금 할 일", `<ul class="list">${todo.map((t) => `<li class="${t.level}">${esc(t.text)}</li>`).join("") || '<li class="info">할 일이 없습니다.</li>'}</ul>`)}</dl>
       ${holdBox}${ordBox}${noteBox}
     </div>
-    <div class="card"><h2>배양 타임라인</h2>${tl ? `<div class="scroll"><table><tr><th>일차</th><th>4X 면적 비율</th><th>콜로니 크기</th><th>10X 세포 상태</th><th>계대 판단</th></tr>${tl}</table></div>${shotBox}` : '<p class="muted small">사진을 넣으면 일차별로 쌓입니다.</p>'}</div>
-    ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2><div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>다른 배엽 마커</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td>${alarmCell(j)}</td></tr>`).join("")}</table></div></div>` : ""}`;
+    <div class="card"><h2>배양 타임라인</h2>${tl ? `${growthChart(b, s)}<div class="scroll"><table><tr>${["일차", "4X 면적 비율", "콜로니 크기", "10X 세포 상태", "계대 판단"].map(th).join("")}</tr>${tl}</table></div>${shotBox}` : '<p class="muted small">사진을 넣으면 일차별로 쌓입니다.</p>'}</div>
+    ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2>${foldChart(lin)}<div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>다른 배엽 마커</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td>${alarmCell(j)}</td></tr>`).join("")}</table></div></div>` : ""}`;
+  }
+  // ---------------- 차트 ----------------
+  // 면적 비율 추이: 일차별 4X 면적 비율과 계대 범위(회색 띠). 색은 계대 판단이 주의·보류인 점에만 쓴다.
+  function growthChart(b, s) {
+    const P = s.timeline.filter((t) => t.n4 && Number.isFinite(t.conf)); if (!P.length) return "";
+    const W = 640, H = 220, L = 50, Rm = 48, T = 14, B = 26, lo = R.CFG.target_low, hi = R.CFG.target_high;
+    const d0 = Math.min(0, P[0].day), d1 = Math.max(P[P.length - 1].day, b.method === "clump" ? R.CFG.cycle_clump : R.CFG.cycle_single);
+    const x = (d) => L + ((d - d0) / (d1 - d0 || 1)) * (W - L - Rm), y = (v) => T + (1 - Math.min(1, v)) * (H - T - B);
+    const days = []; for (let d = d0; d <= d1; d++) days.push(d);
+    const step = days.length > 12 ? 2 : 1, x0 = x(P[0].day), xr = x(P[P.length - 1].day) - x0 || 1;
+    const last = P[P.length - 1];
+    return `<figure class="chart" style="margin-left:0;margin-right:0"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="일차별 4X 면적 비율: ${P.map((t) => `D${t.day} ${R.pct(t.conf)}`).join(", ")}">
+      <rect class="band" x="${L}" y="${y(hi)}" width="${W - L - Rm}" height="${y(lo) - y(hi)}"/>
+      <text class="bandlab" x="${W - Rm + 6}" y="${y((lo + hi) / 2) + 4}">계대</text>
+      ${[0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => `<g class="tick"><line class="${v ? "ax" : "base"}" x1="${L}" x2="${W - Rm}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v * 100}%</text></g>`).join("")}
+      ${days.filter((d, i) => i % step === 0).map((d) => `<text class="tick" x="${x(d)}" y="${H - 6}" text-anchor="middle">D${d}</text>`).join("")}
+      <path class="ln" pathLength="1" d="${P.map((t, i) => `${i ? "L" : "M"}${x(t.day).toFixed(1)} ${y(t.conf).toFixed(1)}`).join(" ")}"/>
+      ${P.map((t) => `<circle class="pt ${t.passage && /warn|bad/.test(t.passage.level) ? t.passage.level : ""}" style="--t:${((x(t.day) - x0) / xr).toFixed(3)}" cx="${x(t.day).toFixed(1)}" cy="${y(t.conf).toFixed(1)}" r="4"/>`).join("")}
+      <text class="val" style="--t:1" x="${x(last.day)}" y="${y(last.conf) - 10}" text-anchor="middle">${R.pct(last.conf)}</text>
+    </svg></figure>`;
+  }
+  // 해당 배엽 마커 배수: 로그 눈금 가로 막대. 세로 선이 판정 기준(×10), 기준을 넘은 막대만 진하게.
+  function foldChart(lin) {
+    const rows = lin.filter((j) => j.markers.length); if (!rows.length) return "";
+    const mx = Math.max(10, ...rows.flatMap((j) => j.markers.map(([, f]) => f))), dec = Math.max(2, Math.ceil(Math.log10(mx)));
+    const w = (f) => Math.max(0.6, Math.min(100, (Math.log10(Math.max(1, f)) / dec) * 100)).toFixed(1) + "%", thr = (100 / dec).toFixed(1) + "%";
+    let i = 0;
+    return `<div class="bars" style="--thr:${thr}" role="img" aria-label="시료별 해당 배엽 마커 배수 막대 그래프 (로그 눈금, 기준 10배)">${rows.map((j) => `<div class="grp"><span>${esc(j.sample)}</span><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></div>${j.markers.map(([t, f]) => { const k = i++; return `<span class="lab">${esc(t)}</span><span class="track"><span class="bar ${f >= 10 ? "on" : ""}" style="--w:${w(f)};--i:${k}"></span></span><span class="v" style="--i:${k}">×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}</span>`; }).join("")}`).join("")}
+      <span></span><span class="scale">${Array.from({ length: dec + 1 }, (_, k) => `<span>×${k < 3 ? 10 ** k : k === 3 ? "1k" : 10 ** (k - 3) + "k"}</span>`).join("")}</span><span></span><span class="cap">로그 눈금 · 세로 선은 판정 기준 ×10</span></div>`;
   }
   const vsel = (k, label, same = false) => `<label>${label}<select data-f="${k}">${same ? `<option value="" ${!batch()[k] ? "selected" : ""}>지금과 같게</option>` : ""}${Object.keys(R.VESSELS).map((v) => `<option ${batch()[k] === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>`;
   function infoTab(b) {
@@ -221,7 +257,7 @@
     if (!window.WBRobot || !["계대", "배지 교체"].includes(o.kind)) return "";
     const r = WBRobot.forOrder(b, o, robot);
     if (!r.protocols.length) return `<div class="small muted noprint" style="margin-top:6px">로봇 프로토콜: ${esc(r.unsupported.join(", ") || "-")}는 아직 지원하지 않습니다 (6·12·24-well plate만).</div>`;
-    return `<div class="noprint" style="margin-top:8px;padding:8px 10px;border:1px dashed var(--line);border-radius:8px"><div class="row small"><b>로봇 프로토콜</b>
+    return `<div class="noprint" style="margin-top:8px;padding:8px 10px;border:1px dashed var(--muted)"><div class="row small"><b>로봇 프로토콜</b>
       <select data-robot>${WBRobot.ROBOTS.map((x) => `<option ${x === robot ? "selected" : ""}>${x}</option>`).join("")}</select>
       ${r.protocols.map((p, i) => `<button data-proto="${esc(o.key)}|${i}">${esc(p.name)} .py</button>`).join("")}</div>
       ${r.protocols.map((p) => `<div class="small" style="margin-top:6px"><b>${esc(p.name)} 준비물</b><ul style="margin:2px 0 0 18px;padding:0">${p.prep.map((x) => `<li style="border:none;background:none;padding:0;margin:0">${esc(x)}</li>`).join("")}</ul></div>`).join("")}
@@ -251,6 +287,8 @@
     const b = batch(); if (!b) { $("#main").innerHTML = WELCOME; $("#demoBig").onclick = demo; $("#newBig").onclick = () => $("#newBatch").click(); return; }
     const c = ctx(b), s = c.s; save();
     const T = [["overview", "요약"], ["photos", `사진 ${b.images.length}`], ["qpcr", `qPCR ${b.qpcr.length}`], ["orders", `작업 지시${c.open.length + c.pending.length + b.orders.filter((o) => !o.done).length ? " " + (c.open.length + c.pending.length + b.orders.filter((o) => !o.done).length) : ""}`], ["log", `결정 기록 ${b.log.length}`], ["info", "배치 정보"]];
+    const sig = tab !== "overview" ? null : b.id + "|" + s.timeline.map((t) => t.day + ":" + (t.n4 ? R.pct(t.conf) : "")).join(",") + "|" + JSON.stringify(((b.qpcr.find((x) => x.lineage) || {}).lineage || []).map((j) => j.markers));
+    $("#main").classList.toggle("anim", sig !== null && sig !== animSig && !busy); if (sig !== null && !busy) animSig = sig;
     $("#main").innerHTML = `<div class="tabs">${T.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}<span style="flex:1"></span><button id="report" class="primary">배치 리포트</button></div>` +
       ({ overview: () => overview(b, s, c), photos: () => photosTab(b), qpcr: () => qpcrTab(b), orders: () => ordersTab(b, c), log: () => logTab(b), info: () => infoTab(b) }[tab])();
     wire(c);
