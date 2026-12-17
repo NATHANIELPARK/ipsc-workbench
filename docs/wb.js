@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.8.0";
+  const APP_VERSION = "0.8.1";
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -135,6 +135,7 @@
     return { s, p, open, pending };
   }
   function renderList() {
+    $("#exportAll").disabled = !batches.length;
     $("#batchList").innerHTML = batches.length ? batches.map((b) => { const s = ctx(b).s;
       return `<button class="batch-item ${b.id === cur ? "on" : ""}" data-b="${b.id}"><b>${esc(b.name)}</b><span>${esc(b.line || "세포주 미입력")}${b.passage ? " · P" + esc(b.passage) : ""} · ${esc(s.status)}</span></button>`; }).join("")
       : '<p class="small muted">아직 배치가 없습니다.</p>';
@@ -222,19 +223,19 @@
   function photosTab(b) {
     const byDay = {}; b.images.forEach((im) => (byDay[im.day ?? "?"] = byDay[im.day ?? "?"] || []).push(im));
     return `<div class="card noprint"><h2>사진 넣기</h2>
-      <label class="drop" id="imgDrop"><input type="file" id="imgFile" accept="image/*,.tif,.tiff" multiple hidden>사진을 끌어다 놓거나 눌러서 고르세요 (JPG·PNG·TIFF, 4X·10X 섞어도 됨)</label>
+      <label class="drop" id="imgDrop"><input type="file" id="imgFile" accept="image/*,.tif,.tiff" multiple class="vh">사진을 끌어다 놓거나 눌러서 고르세요 (JPG·PNG·TIFF, 4X·10X 섞어도 됨)</label>
       <div class="grid small" style="margin-top:10px">
         <label>4X 스케일 바 (µm)<input id="bar4" type="number" value="200"></label><label>10X 스케일 바 (µm)<input id="bar10" type="number" value="100"></label>
         <label>파일 이름에 일차(D7 등)가 없을 때<input id="dayIn" type="number" min="0" placeholder="일차"></label>
         <label>파일 이름에 배율이 없을 때<select id="magIn"><option value="4">4X</option><option value="10">10X</option></select></label></div>
       <p class="small muted">파일 이름의 D7, 4x/10x를 읽습니다. 같은 날 4X 2장 이상(권장 4장)과 10X 사진을 함께 넣으면 계대 판단·콜로니 크기·세포 상태가 모두 나옵니다.</p>
-      <div class="status" id="imgStatus">${esc(imgMsg)}</div></div>
+      <div class="status" id="imgStatus" role="status">${esc(imgMsg)}</div></div>
       ${Object.keys(byDay).sort((a, b) => (+a) - (+b)).map((d) => `<div class="card"><h3 style="margin-top:0">D${esc(d)}</h3><div class="thumbs">${byDay[d].map((im) => `<figure>${im.thumb ? `<img src="${im.thumb}" alt="">` : ""}<div>${esc(im.name)}</div><div>${im.mag}X · ${im.error ? `<span style="color:var(--bad)">${esc(im.error)}</span>` : im.mag === 10 && im.regions ? `good ${im.regions.good} · bad ${im.regions.bad} · 과밀 ${im.regions.over}` : `${R.pct(im.conf)} · 콜로니 ${im.n}`}</div><button class="link noprint" data-delimg="${im.id}">빼기</button></figure>`).join("")}</div></div>`).join("")}`;
   }
   function qpcrTab(b) {
     return `<div class="card noprint"><h2>qPCR 결과 넣기</h2>
-      <label class="drop" id="qDrop"><input type="file" id="qFile" accept=".xls,.xlsx,.eds" multiple hidden>장비 Results 내보내기 파일(.xls/.xlsx)이나 .eds 원본을 끌어다 놓거나 고르세요 — 배엽별로 나눠 잰 판을 함께 넣으면 시료 이름으로 합쳐 판정합니다</label>
-      <div class="status" id="qStatus">${esc(qMsg)}</div></div>
+      <label class="drop" id="qDrop"><input type="file" id="qFile" accept=".xls,.xlsx,.eds" multiple class="vh">장비 Results 내보내기 파일(.xls/.xlsx)이나 .eds 원본을 끌어다 놓거나 고르세요 — 배엽별로 나눠 잰 판을 함께 넣으면 시료 이름으로 합쳐 판정합니다</label>
+      <div class="status" id="qStatus" role="status">${esc(qMsg)}</div></div>
       ${b.qpcr.map((q) => `<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(q.file)}</h3><button class="link noprint" data-delq="${q.id}">빼기</button></div>
         <p class="small muted">${q.error ? esc(q.error) : `기준 시료 ${esc(q.calibrator)} · 오류 ${q.counts.error} · 경고 ${q.counts.warn} · 안내 ${q.counts.info}${q.instRef ? ` · 장비 분석 기준 유전자 ${esc(q.instRef)}` : ""}`}</p>
         <ul class="list small">${(q.flags || []).map((f) => `<li class="${f.level === "error" ? "bad" : f.level}">${esc(f.text)}</li>`).join("")}</ul></div>`).join("")}`;
@@ -328,7 +329,7 @@
   function report(b) {
     const c = ctx(b), s = c.s, css = [...document.querySelectorAll("style")].map((x) => x.textContent).join("\n");
     const parts = [overview(b, s), ordersTab(b, c), infoTab(b), logTab(b)];
-    const qs = qpcrTab(b).replace(/<div class="card noprint">[\s\S]*?<div class="status" id="qStatus">[\s\S]*?<\/div><\/div>/, "");
+    const qs = qpcrTab(b).replace(/<div class="card noprint">[\s\S]*?<div class="status" id="qStatus" role="status">[\s\S]*?<\/div><\/div>/, "");
     const imgs = b.images.length ? `<div class="card"><h2>사진 판정</h2><div class="thumbs">${b.images.map((im) => `<figure>${im.thumb ? `<img src="${im.thumb}">` : ""}<div>D${im.day ?? "?"} · ${im.mag}X · ${esc(im.name)}</div><div>${im.error ? esc(im.error) : im.mag === 10 && im.regions ? `good ${im.regions.good} · bad ${im.regions.bad} · 과밀 ${im.regions.over}` : `${R.pct(im.conf)} · 콜로니 ${im.n}`}</div></figure>`).join("")}</div></div>` : "";
     const body = (parts.join("") + imgs + qs).replace(/<div class="row noprint">[\s\S]*?<\/div>/g, "").replace(/<input[^>]*value="([^"]*)"[^>]*>/g, "<b>$1</b>").replace(/<input[^>]*>/g, "").replace(/<select[\s\S]*?<\/select>/g, (m) => { const o = /<option[^>]*selected[^>]*>([^<]*)</.exec(m); return `<b>${o ? o[1] : "-"}</b>`; }).replace(/<button[\s\S]*?<\/button>/g, "").replace(/<textarea[^>]*>([\s\S]*?)<\/textarea>/g, "$1");
     return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(b.name)} 배치 리포트</title><style>${css} main{max-width:1000px;margin:0 auto;padding:20px}</style></head><body><main>

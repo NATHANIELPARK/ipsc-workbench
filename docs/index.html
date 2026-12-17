@@ -117,6 +117,11 @@ footer, .foot { color: var(--muted); }
 @media (max-width: 560px) { .chart text { font-size: 19px; } .chart .val { font-size: 21px; } .bars { grid-template-columns: minmax(4.5em, max-content) 1fr 3.8em; gap: 5px 8px; } }
 @media (prefers-reduced-motion: reduce) { .anim * { animation: none !important; } .anim .chart .ln { stroke-dasharray: none; } }
 @media print { aside, dialog, .noprint, .tabs { display:none !important; } .wrap { display:block; } body { background:#fff; } .card { break-inside: avoid; } }
+
+/* 접근성: 파일 입력은 화면에서만 숨겨 키보드로 닿게 하고, 터치 화면에서는 누르는 곳을 44px 이상으로 */
+input.vh { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip-path: inset(50%); border: 0; padding: 0; }
+.drop:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (pointer: coarse) { button, select, input:not([type=checkbox]):not([type=radio]):not(.vh), summary { min-height: 44px; } summary { display: flex; align-items: center; } input[type=checkbox], input[type=radio] { width: 20px; height: 20px; } }
 </style>
 </head>
 <body>
