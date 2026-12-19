@@ -131,3 +131,13 @@ Web: https://nathanielpark.github.io/ipsc-workbench/ — press the large green b
 From these it proposes work orders (feed, passage, next seeding density), places a hold when the evidence is insufficient and records why a hold was released, and exports confirmed orders as Opentrons OT-2 / Flex protocols (checked in the official simulator; not yet run on a real robot). A batch report can be downloaded as one HTML file.
 
 Validation and limits are documented in the source projects: [culture-assist](https://github.com/NATHANIELPARK/culture-assist) (area ratio: mean absolute difference from a researcher's visual estimate 2.7 percentage points on 20 blinded images, single rater), [colony-qc](https://github.com/NATHANIELPARK/colony-qc), and [qpcr-assist](https://github.com/NATHANIELPARK/qpcr-assist). Bright-field images are not supported. This is a research aid; the final judgment is the researcher's.
+
+## 3배엽 판정의 근거, 논문 찾기, AI 해석 (v0.9.0)
+
+요약 탭의 3배엽 판정 표에서 시료마다 "근거"를 펼치면 세 가지가 나옵니다.
+
+- **근거 사전**: 적용한 규칙과 마커마다 참고 논문(PubMed에서 서지 확인). 배수 기준값은 문헌 값이 아니라 도구의 실무 기준이라고 적어 둡니다.
+- **비슷한 조건의 논문 찾기**: 누를 때만 마커 이름과 배엽 이름을 PubMed로 보냅니다.
+- **AI 해석 받기**: 누를 때만 배엽 이름, 판정, 마커 이름과 배수를 해석 서버로 보냅니다. 서버가 PubMed 초록을 찾아 Claude에게 주고 받은 글을 인용 논문과 함께 보여 줍니다. 하루 전체 10회까지 무료입니다.
+
+사진, 파일, 배치·세포주·시료 이름은 어느 경우에도 보내지 않습니다. 서버 코드는 [qpcr-assist/worker](https://github.com/NATHANIELPARK/qpcr-assist/tree/main/worker)에 있습니다.

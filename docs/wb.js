@@ -1,7 +1,9 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.8.2";
+  const APP_VERSION = "0.9.0";
+  const INTERPRET_URL = "https://qpcr-assist-interpret.nathanielpark.workers.dev/";   // AI 해석 서버 (qpcr-assist와 같이 씀)
+  const V = window.QEvidence, ev = { open: new Set(), lit: new Map(), ai: new Map() };   // 펼친 근거 · 논문 검색 결과 · AI 해석
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
   const ENGINE = window.LOCAL_ORT
     ? { ortUrl: new URL(window.LOCAL_ORT + "ort.wasm.min.js", location.href).href, wasmPaths: new URL(window.LOCAL_ORT, location.href).href }
@@ -125,6 +127,68 @@
     b.qpcr.forEach((x) => delete x.lineage); if (ok[0]) ok[0].lineage = J;
   }
 
+  // ---------------- 3배엽 판정의 근거 (사전) · 논문 찾기 · AI 해석 ----------------
+  const cite = (k) => { const r = V.REFS[k]; return `<a href="https://pubmed.ncbi.nlm.nih.gov/${r.pmid}/" target="_blank" rel="noopener" title="${esc(r.t)}">${esc(r.a)} ${r.y}, ${esc(r.j)}</a>`; };
+  const cites = (ks) => (ks.length ? ` <span class="refs">${ks.map(cite).join(" · ")}</span>` : "");
+  const offMarkers = (j) => (j.alarms || []).map((a) => a.text.split(" ")[0]);
+  const evKey = (b, j) => b.id + "|" + j.sample + "|" + j.lineage;
+  const AI_ERR = { quota_day: "오늘 무료 횟수(전체 10회)를 다 썼습니다. 내일 다시 눌러 주세요.", quota_ip: "오늘 이 네트워크에서 쓸 수 있는 횟수(3회)를 다 썼습니다.", no_evidence: "근거로 쓸 논문 초록을 찾지 못해 해석을 만들지 않았습니다.", input: "보낼 수 있는 마커가 없습니다.", upstream: "해석 서버가 응답하지 못했습니다. 잠시 뒤 다시 눌러 주세요." };
+  const paper = (x) => `<li><a href="https://pubmed.ncbi.nlm.nih.gov/${esc(x.pmid)}/" target="_blank" rel="noopener">${esc(x.title)}</a><div class="muted">${[x.authors && x.authors.split(",").slice(0, 3).join(",") + (x.authors.split(",").length > 3 ? " 외" : ""), `${x.journal || ""} ${x.year || ""}`.trim()].filter(Boolean).map(esc).join(" · ")}</div></li>`;
+  function litBlock(key) {
+    const L = ev.lit.get(key); if (!L) return "";
+    if (L.loading) return `<p class="muted small" role="status">찾는 중…</p>`;
+    if (L.error) return `<p class="small" role="status">논문 검색에 연결하지 못했습니다 (${esc(L.error)}). 잠시 뒤 다시 눌러 주세요.</p>`;
+    return L.groups.map((g) => `<h4>${g.title}</h4>${g.items.length ? `<ol class="lit">${g.items.map(paper).join("")}</ol>` : `<p class="muted small">찾은 논문이 없습니다.</p>`}<p class="muted q">검색식: ${esc(g.q)}</p>`).join("") + `<p class="muted small">PubMed의 관련도 순 결과입니다. 이 시료의 판정을 뒷받침한다는 뜻이 아니라 같은 마커와 배엽을 다룬 논문 목록입니다.</p>`;
+  }
+  function aiBlock(key) {
+    const A = ev.ai.get(key); if (!A) return "";
+    if (A.loading) return `<p class="muted small" role="status">해석을 쓰는 중… (10~20초)</p>`;
+    if (A.error) return `<p class="small" role="status">${esc(AI_ERR[A.error] || AI_ERR.upstream)}</p>`;
+    const body = esc(A.text).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\[PMID:(\d+)\]/g, '<a class="refs" href="https://pubmed.ncbi.nlm.nih.gov/$1/" target="_blank" rel="noopener">[PMID:$1]</a>').split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("");
+    return `<h4>AI 해석</h4><div class="aitext">${body}</div><h4>인용한 논문 ${A.refs.length}편${A.read ? ` (검색된 초록 ${A.read}편 중)` : ""}</h4><ol class="lit">${A.refs.map(paper).join("")}</ol>
+      <p class="muted small">AI가 위 초록만 보고 쓴 글입니다. 틀릴 수 있으니 인용된 논문을 직접 확인하세요. 최종 판단은 연구자가 합니다.${Number.isFinite(A.left) ? ` 오늘 남은 무료 횟수 ${A.left}회.` : ""}</p>`;
+  }
+  function evidence(b, j) {
+    const key = evKey(b, j), R0 = V.RULES;
+    const rules = [R0.panel, ...((j.notes || []).some((n) => n.includes("Mesendoderm")) || j.lineage === "endoderm" ? [R0.mesendo] : []), R0.ddct, R0.ref, R0.cutoff];
+    const ms = [...j.markers.map(([t]) => t), ...offMarkers(j)].filter((t, i, a) => V.MARKERS[t] && a.indexOf(t) === i);
+    return `<details class="evid" data-ev="${esc(key)}"${ev.open.has(key) ? " open" : ""}><summary>근거</summary>
+      <h4>적용한 규칙</h4><ul>${rules.map((r) => `<li>${esc(r.text)}${cites(r.refs)}</li>`).join("")}</ul>
+      <h4>마커</h4><ul>${ms.map((t) => `<li><b>${esc(t)}</b> ${esc(V.MARKERS[t].role)}${cites(V.MARKERS[t].refs)}</li>`).join("")}</ul>
+      <p class="noprint"><button type="button" data-lit="${esc(key)}">비슷한 조건의 논문 찾기</button> <span class="muted small">누르면 마커 이름과 배엽 이름만 PubMed로 보냅니다.</span></p>
+      <div class="litout">${litBlock(key)}</div>
+      <p class="noprint"><button type="button" data-ai="${esc(key)}">AI 해석 받기</button> <span class="muted small">누르면 배엽 이름, 판정, 마커 이름과 배수를 해석 서버로 보냅니다. 사진, 파일, 시료 이름은 보내지 않습니다. 하루 전체 10회까지 무료입니다.</span></p>
+      <div class="aiout">${aiBlock(key)}</div></details>`;
+  }
+  const findJ = (key) => { const b = batch(); if (!b) return {}; const lin = (b.qpcr.find((x) => x.lineage) || {}).lineage || []; return { b, j: lin.find((x) => evKey(b, x) === key) }; };
+  async function findLit(key) {
+    const { j } = findJ(key); if (!j) return;
+    const own = j.markers.filter(([, f]) => f >= 2).map(([t]) => t), q1 = V.buildQuery(own.length ? own : j.markers.map(([t]) => t), j.lineage), q2 = V.buildQuery(offMarkers(j), j.lineage);
+    ev.lit.set(key, { loading: true }); render();
+    try {
+      const groups = [];
+      if (q1) groups.push({ title: "해당 배엽 마커를 다룬 논문", q: q1, items: await V.search(q1, 5) });
+      if (q1 && q2) await new Promise((r) => setTimeout(r, 500));
+      if (q2) groups.push({ title: "함께 오른 다른 배엽 마커를 다룬 논문", q: q2, items: await V.search(q2, 5) });
+      ev.lit.set(key, { groups });
+    } catch (e) { ev.lit.set(key, { error: e.message || "오류" }); }
+    render();
+  }
+  async function askAI(key) {
+    const { b, j } = findJ(key); if (!j) return;
+    const markers = Q.merge(b.qpcr.filter((x) => x.fold)).filter((r) => r.sample === j.sample && Q.lineageOf(r.target) && Number.isFinite(r.fold) && r.fold > 0).map((r) => [r.target, +r.fold.toPrecision(4)]).slice(0, 20);
+    if (!markers.length) { ev.ai.set(key, { error: "input" }); return render(); }
+    ev.ai.set(key, { loading: true }); render();
+    try {
+      const r = await fetch(INTERPRET_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ lineage: j.lineage, verdict: j.verdict, markers }), referrerPolicy: "no-referrer", credentials: "omit" });
+      const d = await r.json();
+      ev.ai.set(key, d.text ? { text: String(d.text), refs: Array.isArray(d.refs) ? d.refs : [], read: +d.read || 0, left: +d.left } : { error: d.error || "upstream" });
+    } catch (e) { ev.ai.set(key, { error: "upstream" }); }
+    render();
+  }
+  document.addEventListener("click", (e) => { const d = e.target && e.target.dataset; if (!d) return; if (d.lit !== undefined) findLit(d.lit); if (d.ai !== undefined) askAI(d.ai); });
+  document.addEventListener("toggle", (e) => { const k = e.target.dataset && e.target.dataset.ev; if (k === undefined) return; if (e.target.open) ev.open.add(k); else ev.open.delete(k); }, true);
+
   // ---------------- 화면 ----------------
   // 요약 + 작업 제안 + 보류 조건 (보류는 배치 기록에 남는다)
   function ctx(b) {
@@ -179,7 +243,7 @@
       ${holdBox}${ordBox}${noteBox}
     </div>
     <div class="card"><h2>배양 타임라인</h2>${tl ? `${growthChart(b, s)}<div class="scroll"><table><tr>${["일차", "4X 면적 비율", "콜로니 크기", "10X 세포 상태", "계대 판단"].map(th).join("")}</tr>${tl}</table></div>${shotBox}` : '<p class="muted small">사진을 넣으면 일차별로 쌓입니다.</p>'}</div>
-    ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2>${foldChart(lin)}<div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>다른 배엽 마커</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td>${alarmCell(j)}</td></tr>`).join("")}</table></div></div>` : ""}`;
+    ${lin.length ? `<div class="card"><h2>3배엽 판정 (qPCR)</h2>${foldChart(lin)}<div class="scroll"><table><tr><th>시료</th><th>판정</th><th>해당 배엽 마커</th><th>다른 배엽 마커</th></tr>${lin.map((j) => `<tr><td><b>${esc(j.sample)}</b><div class="small muted">${j.lineage}</div></td><td><span class="badge ${{ pass: "b-ok", border: "b-warn", fail: "b-bad", none: "b-info" }[j.verdict]}">${Q.VERDICT[j.verdict]}</span></td><td class="small">${j.markers.map(([t, f]) => `${esc(t)} ×${f >= 100 ? f.toFixed(0) : f.toFixed(1)}`).join(", ")}</td><td>${alarmCell(j)}</td></tr>${V ? `<tr class="evrow"><td colspan="4">${evidence(b, j)}</td></tr>` : ""}`).join("")}</table></div></div>` : ""}`;
   }
   // ---------------- 차트 ----------------
   // 면적 비율 추이: 일차별 4X 면적 비율과 계대 범위(회색 띠). 색은 계대 판단이 주의·보류인 점에만 쓴다.
