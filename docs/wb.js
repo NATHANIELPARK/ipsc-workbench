@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.9.0";
+  const APP_VERSION = "0.9.1";
   const INTERPRET_URL = "https://qpcr-assist-interpret.nathanielpark.workers.dev/";   // AI 해석 서버 (qpcr-assist와 같이 씀)
   const V = window.QEvidence, ev = { open: new Set(), lit: new Map(), ai: new Map() };   // 펼친 근거 · 논문 검색 결과 · AI 해석
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
@@ -144,7 +144,7 @@
     const A = ev.ai.get(key); if (!A) return "";
     if (A.loading) return `<p class="muted small" role="status">해석을 쓰는 중… (10~20초)</p>`;
     if (A.error) return `<p class="small" role="status">${esc(AI_ERR[A.error] || AI_ERR.upstream)}</p>`;
-    const body = esc(A.text).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\[PMID:(\d+)\]/g, '<a class="refs" href="https://pubmed.ncbi.nlm.nih.gov/$1/" target="_blank" rel="noopener">[PMID:$1]</a>').split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("");
+    const body = esc(A.text).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/PMID:\s*(\d{5,9})/g, '<a class="refs" href="https://pubmed.ncbi.nlm.nih.gov/$1/" target="_blank" rel="noopener">PMID:$1</a>').split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("");
     return `<h4>AI 해석</h4><div class="aitext">${body}</div><h4>인용한 논문 ${A.refs.length}편${A.read ? ` (검색된 초록 ${A.read}편 중)` : ""}</h4><ol class="lit">${A.refs.map(paper).join("")}</ol>
       <p class="muted small">AI가 위 초록만 보고 쓴 글입니다. 틀릴 수 있으니 인용된 논문을 직접 확인하세요. 최종 판단은 연구자가 합니다.${Number.isFinite(A.left) ? ` 오늘 남은 무료 횟수 ${A.left}회.` : ""}</p>`;
   }
