@@ -72,16 +72,17 @@ ${extra}`;
     return header(robot, title, `${o.title}. 웰당 헌 배지 제거 후 새 배지 ${v.medium} µL.`) + helpers + setup(robot, `    plate = protocol.load_labware("${PLATES[o.vessel]}", "${ROBOT[robot].slots.plate}", label="배양 plate")
     medium = [reagents[w] for w in ${JSON.stringify(mw)}]   # 데운 배지를 저장조당 최대 13 mL씩 (필요 ${(need / 1000).toFixed(1)} mL + 여유)
     wells = ${JSON.stringify(wells)}
-    protocol.comment("헌 배지 제거: 웰마다 새 팁")
-    for w in wells:
-        p.pick_up_tip()
-        remove_liquid(p, plate[w], ${v.medium + 200}, waste)
-        p.drop_tip()
-    protocol.comment("새 배지 분주: 한 팁으로 웰 벽을 타고")
-    p.pick_up_tip()
+    # 웰 하나씩: 헌 배지를 빼고 바로 새 배지를 넣는다. 전부 뺀 뒤에 넣으면 먼저 뺀 웰이 몇 분씩 말라 있게 된다.
+    media_tip = tips["A1"]                       # 새 배지 전용 팁: 쓰고 제자리에 두었다가 다시 집는다(웰 속 액체에 닿지 않음)
     per = ${Math.ceil(wells.length / mw.length)}
     for i, w in enumerate(wells):
+        p.pick_up_tip(tips.wells()[i + 1])       # 폐액 팁은 웰마다 새로
+        remove_liquid(p, plate[w], ${v.medium + 200}, waste)
+        p.drop_tip()
+        p.pick_up_tip(media_tip)
         add_liquid(p, medium[min(i // per, len(medium) - 1)], plate[w], ${v.medium})
+        p.return_tip()
+    p.pick_up_tip(media_tip)
     p.drop_tip()
     protocol.comment("끝: plate를 인큐베이터로")
 `);
@@ -96,23 +97,27 @@ ${extra}`;
     collect = tubes["A3"]
     medium, dpbs, dissoc = reagents["A1"], reagents["A5"], reagents["A7"]
     wells = ${JSON.stringify(wells)}
-    for w in wells:
-        p.pick_up_tip()
+    # 1) 웰 하나씩: 헌 배지를 빼고 바로 DPBS를 넣는다(웰이 마르지 않게). 폐액 팁은 웰마다 하나, 2)에서 같은 웰에 다시 쓴다.
+    dpbs_tip, dissoc_tip = tips["A1"], tips["A2"]   # 시약 전용 팁: 웰 속 액체에 닿지 않는 높이에서만 분주
+    for i, w in enumerate(wells):
+        p.pick_up_tip(tips.wells()[i + 2])
         remove_liquid(p, plate[w], ${v.medium + 200}, waste)
-        p.drop_tip()
-    p.pick_up_tip()
-    for w in wells:
+        p.return_tip()
+        p.pick_up_tip(dpbs_tip)
         add_liquid(p, dpbs, plate[w], ${v.dpbs})
-    p.drop_tip()
-    for w in wells:
-        p.pick_up_tip()
+        p.return_tip()
+    # 2) 웰 하나씩: DPBS를 빼고 바로 해리 시약을 넣는다. 웰마다 해리 시약이 들어가는 시각이 조금씩 다르다(아래 안내 참고).
+    for i, w in enumerate(wells):
+        p.pick_up_tip(tips.wells()[i + 2])
         remove_liquid(p, plate[w], ${v.dpbs + 100}, waste)
         p.drop_tip()
-    p.pick_up_tip()
-    for w in wells:
+        p.pick_up_tip(dissoc_tip)
         add_liquid(p, dissoc, plate[w], ${v.dissoc})
-    p.drop_tip()
-    protocol.pause("plate를 37°C 인큐베이터에 넣고 실험실 SOP 시간만큼 둔 뒤, 다시 같은 자리에 놓고 재개를 누르세요.")
+        p.return_tip()
+    for t in (dpbs_tip, dissoc_tip):
+        p.pick_up_tip(t)
+        p.drop_tip()
+    protocol.pause("plate를 37°C 인큐베이터에 넣고 실험실 SOP 시간만큼 둔 뒤, 다시 같은 자리에 놓고 재개를 누르세요. 해리 시약은 웰 순서대로 들어갔고 수거도 같은 순서로 합니다. 첫 웰은 마지막 웰보다 몇 분 먼저 들어갔으니, 웰이 많으면 그만큼 SOP 시간을 줄여 잡으세요.")
     for w in wells:
         p.pick_up_tip()
         add_liquid(p, medium, plate[w], ${stop})
@@ -166,7 +171,7 @@ def add_parameters(parameters):
   function prep(robot, kind, o) {
     const S = ROBOT[robot].slots, ml = (ul) => (ul / 1000 + 2).toFixed(1) + " mL", T = (n) => `${ROBOT[robot].tips} (필요 팁 약 ${n}개)`;
     if (kind === "feed") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 배양 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — 데운 배지 ${ml(v.medium * n)}를 A1부터 칸당 최대 13 mL`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(n + 1)}`]; }
-    if (kind === "harvest") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 계대할 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — A1 배지 ${ml(v.medium * n)}, A5 DPBS ${ml(v.dpbs * n)}, A7 해리 시약 ${ml(v.dissoc * n)}`, `${S.tubes}: 튜브 랙 — A3에 빈 50 mL 튜브 (수거 약 ${((v.medium + v.dissoc) * n / 1000).toFixed(1)} mL)`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(3 * n + 2)}`]; }
+    if (kind === "harvest") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 계대할 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — A1 배지 ${ml(v.medium * n)}, A5 DPBS ${ml(v.dpbs * n)}, A7 해리 시약 ${ml(v.dissoc * n)}`, `${S.tubes}: 튜브 랙 — A3에 빈 50 mL 튜브 (수거 약 ${((v.medium + v.dissoc) * n / 1000).toFixed(1)} mL)`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(2 * n + 2)}`, `주의: 한 채널로 웰을 차례로 처리하므로 해리 시약 노출이 인큐베이터 시간보다 길어집니다(추정: 6웰 6~11분, 12웰 7~12분, 24웰 11~14분). SOP의 인큐베이터 시간을 그만큼 줄여 잡으세요.`]; }
     const v = VOL[o.nextVessel], n = o.nextCount;
     return [`${S.newplate}: 새 plate (${o.nextVessel} ${n}개 웰${o.method === "single" ? ", 코팅된 것" : ""})`, `${S.reagents}: 12칸 저장조 — A1 ${o.method === "single" ? "ROCK inhibitor 넣은 " : ""}배지 ${ml(v.medium * n)}`, `${S.tubes}: 튜브 랙 — A1 15 mL 튜브에 재부유한 세포 현탁액(실행할 때 농도 입력)`, `${S.waste}: 폐액 저장조`, `${S.tips}: ${T(n + 1)}`];
   }
