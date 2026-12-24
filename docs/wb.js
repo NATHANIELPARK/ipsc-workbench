@@ -1,7 +1,7 @@
 // wb.js — 워크벤치 화면: 배치 기록(브라우저 저장) · 사진 판정(culture-assist 엔진) · qPCR(qpcr-assist 엔진) · 배치 리포트
 (function () {
   "use strict";
-  const APP_VERSION = "0.9.2";
+  const APP_VERSION = "0.9.3";
   const INTERPRET_URL = "https://qpcr-assist-interpret.nathanielpark.workers.dev/";   // AI 해석 서버 (qpcr-assist와 같이 씀)
   const V = window.QEvidence, ev = { open: new Set(), lit: new Map(), ai: new Map() };   // 펼친 근거 · 논문 검색 결과 · AI 해석
   const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/";
@@ -325,7 +325,7 @@
     return `<div class="noprint" style="margin-top:8px;padding:8px 10px;border:1px dashed var(--muted)"><div class="row small"><b>로봇 프로토콜</b>
       <select data-robot>${WBRobot.ROBOTS.map((x) => `<option ${x === robot ? "selected" : ""}>${x}</option>`).join("")}</select>
       ${r.protocols.map((p, i) => `<button data-proto="${esc(o.key)}|${i}">${esc(p.name)} .py</button>`).join("")}</div>
-      ${r.protocols.map((p) => `<div class="small" style="margin-top:6px"><b>${esc(p.name)} 준비물</b><ul style="margin:2px 0 0 18px;padding:0">${p.prep.map((x) => `<li style="border:none;background:none;padding:0;margin:0">${esc(x)}</li>`).join("")}</ul></div>`).join("")}
+      ${r.protocols.map((p) => `<div class="small" style="margin-top:6px"><b>${esc(p.name)} 준비물</b><ul style="margin:2px 0 0 18px;padding:0">${p.prep.map((x) => `<li style="border:none;background:none;padding:0;margin:0">${esc(x)}</li>`).join("")}</ul>${p.est ? `<div data-est style="margin:3px 0 0 18px">${esc(p.est)}</div>` : ""}</div>`).join("")}
       <div class="small muted" style="margin-top:6px">Opentrons App에 올리면 시뮬레이션 후 실행합니다. 처음에는 물로 한 번 돌려 높이·속도를 확인하세요. 부피는 일반값이니 SOP에 맞게 확인하세요.${r.unsupported.length ? ` ${esc(r.unsupported.join(", "))}는 미지원.` : ""}</div></div>`;
   }
   function printOrders(b, c) {

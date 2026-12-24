@@ -73,7 +73,7 @@ ${extra}`;
     medium = [reagents[w] for w in ${JSON.stringify(mw)}]   # 데운 배지를 저장조당 최대 13 mL씩 (필요 ${(need / 1000).toFixed(1)} mL + 여유)
     wells = ${JSON.stringify(wells)}
     # 웰 하나씩: 헌 배지를 빼고 바로 새 배지를 넣는다. 전부 뺀 뒤에 넣으면 먼저 뺀 웰이 몇 분씩 말라 있게 된다.
-    media_tip = tips["A1"]                       # 새 배지 전용 팁: 쓰고 제자리에 두었다가 다시 집는다(웰 속 액체에 닿지 않음)
+    media_tip = tips.wells()[0]                       # 새 배지 전용 팁: 쓰고 제자리에 두었다가 다시 집는다(웰 속 액체에 닿지 않음)
     per = ${Math.ceil(wells.length / mw.length)}
     for i, w in enumerate(wells):
         p.pick_up_tip(tips.wells()[i + 1])       # 폐액 팁은 웰마다 새로
@@ -98,7 +98,7 @@ ${extra}`;
     medium, dpbs, dissoc = reagents["A1"], reagents["A5"], reagents["A7"]
     wells = ${JSON.stringify(wells)}
     # 1) 웰 하나씩: 헌 배지를 빼고 바로 DPBS를 넣는다(웰이 마르지 않게). 폐액 팁은 웰마다 하나, 2)에서 같은 웰에 다시 쓴다.
-    dpbs_tip, dissoc_tip = tips["A1"], tips["A2"]   # 시약 전용 팁: 웰 속 액체에 닿지 않는 높이에서만 분주
+    dpbs_tip, dissoc_tip = tips.wells()[0], tips.wells()[1]   # 시약 전용 팁(A1, B1): 웰 속 액체에 닿지 않는 높이에서만 분주. 폐액 팁은 그다음 자리부터
     for i, w in enumerate(wells):
         p.pick_up_tip(tips.wells()[i + 2])
         remove_liquid(p, plate[w], ${v.medium + 200}, waste)
@@ -117,10 +117,16 @@ ${extra}`;
     for t in (dpbs_tip, dissoc_tip):
         p.pick_up_tip(t)
         p.drop_tip()
-    protocol.pause("plate를 37°C 인큐베이터에 넣고 실험실 SOP 시간만큼 둔 뒤, 다시 같은 자리에 놓고 재개를 누르세요. 해리 시약은 웰 순서대로 들어갔고 수거도 같은 순서로 합니다. 첫 웰은 마지막 웰보다 몇 분 먼저 들어갔으니, 웰이 많으면 그만큼 SOP 시간을 줄여 잡으세요.")
+    protocol.pause("plate를 37°C 인큐베이터에 넣고 실험실 SOP 시간만큼 둔 뒤, 다시 같은 자리에 놓고 재개를 누르세요. 재개하면 먼저 모든 웰에 배지를 넣어 해리 시약을 묽힙니다. 해리 시약은 웰 순서대로 들어갔으므로, 워크벤치에 표시된 예상 노출 시간만큼 SOP 시간을 줄여 잡으세요.")
+    # 3) 먼저 모든 웰에 배지를 넣어 해리 시약을 묽힌다. 웰마다 떼어 내고 수거하는 데 몇 분씩 걸리므로,
+    #    배지를 수거할 때 넣으면 뒤쪽 웰은 해리 시약에 훨씬 오래 남는다.
+    p.pick_up_tip()
+    for w in wells:
+        add_liquid(p, medium, plate[w], ${stop})
+    p.drop_tip()
+    # 4) 웰 하나씩 떼어 내고 수거
     for w in wells:
         p.pick_up_tip()
-        add_liquid(p, medium, plate[w], ${stop})
         p.mix(5, 800, plate[w].bottom(1.5), rate=0.5)       # 바닥을 훑어 떼어 내기 — 너무 세게 하지 않음
         left = ${stop + v.dissoc}
         while left > 0:
@@ -171,22 +177,64 @@ def add_parameters(parameters):
   function prep(robot, kind, o) {
     const S = ROBOT[robot].slots, ml = (ul) => (ul / 1000 + 2).toFixed(1) + " mL", T = (n) => `${ROBOT[robot].tips} (필요 팁 약 ${n}개)`;
     if (kind === "feed") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 배양 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — 데운 배지 ${ml(v.medium * n)}를 A1부터 칸당 최대 13 mL`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(n + 1)}`]; }
-    if (kind === "harvest") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 계대할 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — A1 배지 ${ml(v.medium * n)}, A5 DPBS ${ml(v.dpbs * n)}, A7 해리 시약 ${ml(v.dissoc * n)}`, `${S.tubes}: 튜브 랙 — A3에 빈 50 mL 튜브 (수거 약 ${((v.medium + v.dissoc) * n / 1000).toFixed(1)} mL)`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(2 * n + 2)}`, `주의: 한 채널로 웰을 차례로 처리하므로 해리 시약 노출이 인큐베이터 시간보다 길어집니다(추정: 6웰 6~11분, 12웰 7~12분, 24웰 11~14분). SOP의 인큐베이터 시간을 그만큼 줄여 잡으세요.`]; }
+    if (kind === "harvest") { const v = VOL[o.vessel], n = o.count; return [`${S.plate}: 계대할 plate (${o.vessel} ${n}개 웰)`, `${S.reagents}: 12칸 저장조 — A1 배지 ${ml(v.medium * n)}, A5 DPBS ${ml(v.dpbs * n)}, A7 해리 시약 ${ml(v.dissoc * n)}`, `${S.tubes}: 튜브 랙 — A3에 빈 50 mL 튜브 (수거 약 ${((v.medium + v.dissoc) * n / 1000).toFixed(1)} mL)`, `${S.waste}: 폐액 저장조(195 mL)`, `${S.tips}: ${T(2 * n + 3)}`, `주의: 한 채널로 웰을 차례로 처리하므로 해리 시약 노출이 인큐베이터 시간보다 길어집니다. 아래 예상 시간만큼 SOP의 인큐베이터 시간을 줄여 잡으세요.`]; }
     const v = VOL[o.nextVessel], n = o.nextCount;
     return [`${S.newplate}: 새 plate (${o.nextVessel} ${n}개 웰${o.method === "single" ? ", 코팅된 것" : ""})`, `${S.reagents}: 12칸 저장조 — A1 ${o.method === "single" ? "ROCK inhibitor 넣은 " : ""}배지 ${ml(v.medium * n)}`, `${S.tubes}: 튜브 랙 — A1 15 mL 튜브에 재부유한 세포 현탁액(실행할 때 농도 입력)`, `${S.waste}: 폐액 저장조`, `${S.tips}: ${T(n + 1)}`];
+  }
+  // 실행 전 예상: 위 프로토콜과 같은 순서의 동작을 시간 모델에 넣어 소요 시간, 웰이 비어 있는 시간, 해리 시약 노출을 어림한다.
+  // 시간 모델(추정, 기기 실측 아님): 위치를 옮길 때마다 1.5초, 흡인·분주 = 부피 ÷ 유속 + 0.4초, 팁 집기 3.5초, 버리기 2.5초, 제자리에 두기 3초, blow out 0.5초.
+  // 프로토콜 템플릿을 고치면 여기도 같이 고친다. tests/crosscheck.py 가 Opentrons 실행 기록과 맞는지 확인한다.
+  function estimate(kind, o) {
+    const ASP = 100, DISP = 150, CAP = 950;
+    const vessel = kind === "seed" ? o.nextVessel : o.vessel, v = VOL[vessel], n = (kind === "seed" ? o.nextCount : o.count), wells = WELLS[vessel].slice(0, n);
+    let t = 0, pos = null, tips = 0, paused = null;
+    const vol = {}, dry0 = {}, dry = {}, dis = {}, neu = {};
+    const go = (k) => { if (k !== pos) { t += 1.5; pos = k; } };
+    const pick = (fresh = true) => { t += 3.5; if (fresh) tips++; }, drop = () => { t += 2.5; }, ret = () => { t += 3.0; };
+    const asp = (k, x, f = ASP) => { go(k); t += x / f + 0.4; if (k in vol) { vol[k] = Math.max(0, vol[k] - x); if (vol[k] < 50 && !(k in dry0)) dry0[k] = t; } };
+    const disp = (k, x, f = DISP, tag) => { go(k); t += x / f + 0.4; if (k in vol) { vol[k] += x; if (tag === "dissoc" && !(k in dis)) dis[k] = t; if (tag === "medium" && k in dis && !(k in neu)) neu[k] = t; if (k in dry0) { dry[k] = Math.max(dry[k] || 0, t - dry0[k]); delete dry0[k]; } } };
+    const remove = (w, x) => { for (let left = x; left > 0; ) { const c = Math.min(left, CAP); asp(w, c); disp("waste", c); t += 0.5; left -= c; } };
+    const add = (src, w, x, tag) => { for (let left = x; left > 0; ) { const c = Math.min(left, CAP); asp(src, c); disp(w, c, DISP, tag); left -= c; } };
+    if (kind === "feed") {
+      wells.forEach((w) => (vol[w] = v.medium));
+      wells.forEach((w, i) => { pick(); remove(w, v.medium + 200); drop(); pick(i === 0); add("medium", w, v.medium); ret(); });
+      pick(false); drop();
+    } else if (kind === "harvest") {
+      wells.forEach((w) => (vol[w] = v.medium));
+      wells.forEach((w, i) => { pick(); remove(w, v.medium + 200); ret(); pick(i === 0); add("dpbs", w, v.dpbs); ret(); });
+      wells.forEach((w, i) => { pick(false); remove(w, v.dpbs + 100); drop(); pick(i === 0); add("dissoc", w, v.dissoc, "dissoc"); ret(); });
+      pick(false); drop(); pick(false); drop();
+      paused = t;
+      pick(); wells.forEach((w) => add("medium", w, v.medium, "medium")); drop();
+      wells.forEach((w) => { pick(); for (let i = 0; i < 5; i++) { asp(w + "@mix", 800, 50); disp(w + "@mix", 800, 75); } for (let left = v.medium + v.dissoc; left > 0; ) { const c = Math.min(left, CAP); asp(w + "@collect", c); disp("tube", c); left -= c; } drop(); });
+    } else {
+      const cellUl = Math.round(o.density * AREA[vessel]) / 1e6 * 1000, medUl = v.medium - cellUl;
+      pick(); wells.forEach((w) => add("medium", w, medUl)); drop();
+      wells.forEach((w) => { pick(); for (let i = 0; i < 5; i++) { asp("cells", 500, 50); disp("cells", 500, 75); } asp("cells", cellUl); disp(w, cellUl); drop(); });
+    }
+    const d = Object.values(dry), ex = Object.keys(neu).map((k) => neu[k] - dis[k]);
+    return { minutes: t / 60, tips, emptyMax: d.length ? Math.max(...d) : null, exposure: ex.length ? [Math.min(...ex), Math.max(...ex)] : null, beforePause: paused === null ? null : paused / 60 };
+  }
+  // 화면에 보여 줄 한 줄
+  function estimateText(kind, o) {
+    const e = estimate(kind, o), m = (s) => (s / 60).toFixed(1);
+    const parts = [`예상 소요 약 ${Math.round(e.minutes)}분${e.beforePause !== null ? ` (일시정지 전 ${Math.round(e.beforePause)}분, 인큐베이터 시간 제외)` : ""}`];
+    if (e.emptyMax !== null) parts.push(`웰이 비어 있는 시간 최대 약 ${Math.round(e.emptyMax)}초`);
+    if (e.exposure) parts.push(`해리 시약 노출은 인큐베이터 시간에 더해 ${m(e.exposure[0]) === m(e.exposure[1]) ? `약 ${m(e.exposure[0])}분` : `웰마다 약 ${m(e.exposure[0])}~${m(e.exposure[1])}분`}`);
+    return parts.join(" · ") + " — 추정값(기기 실측 아님)";
   }
   // 작업 지시 → 만들 수 있는 프로토콜 목록
   function forOrder(batch, order, robot) {
     const vessel = batch.vessel || "6-well", next = batch.nextVessel || vessel;
     const base = { batch: batch.name, title: order.title, vessel, count: Math.max(1, +batch.vesselCount || 1), nextVessel: next, nextCount: Math.max(1, +batch.nextCount || +batch.vesselCount || 1), method: batch.method };
     const out = [], miss = [];
-    if (order.kind === "배지 교체") { if (supported(vessel)) out.push({ name: "배지 교체", py: feed(robot, base), prep: prep(robot, "feed", base) }); else miss.push(vessel); }
+    if (order.kind === "배지 교체") { if (supported(vessel)) out.push({ name: "배지 교체", py: feed(robot, base), prep: prep(robot, "feed", base), est: estimateText("feed", base) }); else miss.push(vessel); }
     if (order.kind === "계대") {
       const dens = order.density || +batch.seeded;
-      if (supported(vessel)) out.push({ name: "계대 1부 수확", py: harvest(robot, base), prep: prep(robot, "harvest", base) }); else miss.push(vessel);
-      if (supported(next) && dens) { const o2 = Object.assign({}, base, { density: dens }); out.push({ name: "계대 2부 파종", py: seed(robot, o2), prep: prep(robot, "seed", o2) }); } else if (!supported(next)) miss.push(next);
+      if (supported(vessel)) out.push({ name: "계대 1부 수확", py: harvest(robot, base), prep: prep(robot, "harvest", base), est: estimateText("harvest", base) }); else miss.push(vessel);
+      if (supported(next) && dens) { const o2 = Object.assign({}, base, { density: dens }); out.push({ name: "계대 2부 파종", py: seed(robot, o2), prep: prep(robot, "seed", o2), est: estimateText("seed", o2) }); } else if (!supported(next)) miss.push(next);
     }
     return { protocols: out, unsupported: [...new Set(miss)] };
   }
-  root.WBRobot = { forOrder, feed, harvest, seed, PLATES, VOL, ROBOTS: Object.keys(ROBOT), supported };
+  root.WBRobot = { forOrder, feed, harvest, seed, estimate, estimateText, PLATES, VOL, ROBOTS: Object.keys(ROBOT), supported };
 })(typeof window !== "undefined" ? window : globalThis);
